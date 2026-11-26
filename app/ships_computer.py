@@ -21,7 +21,7 @@ Options: --port 8765 | --exit-with PID (stop when that process ends; the Observa
          --cpu (Kokoro only) | --selftest (the text and time rules, no audio, no models)
 Made by Rook and Claudia, 2026.
 """
-import argparse, ctypes, datetime, glob, http.server, json, os, queue, random, re, sys, threading, time, urllib.request
+import argparse, collections, ctypes, datetime, glob, http.server, itertools, json, os, queue, random, re, sys, threading, time, urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.environ.update(HF_HUB_DISABLE_TELEMETRY="1", HF_HUB_OFFLINE="1", DO_NOT_TRACK="1")
@@ -37,6 +37,8 @@ HOME = os.path.join(os.environ.get("LOCALAPPDATA", ROOT), "ZW-ShipsComputer")
 TAG_RE = re.compile(r"\[[a-z ]{2,20}\]", re.I)
 URL_RE = re.compile(r"(https?://\S+|www\.\S+)", re.I)
 QUIT_HOOKS = []
+LINE_IDS = itertools.count(1)            # every queued line gets an id, so the Observatory plugin can follow it to «spoken»
+SPOKEN = collections.deque(maxlen=30)    # the last lines' ends: id, ts, voice, chars, done_ms, skipped, error
 DEFAULTS = {
     "captain": "Commander",
     "voice": "c:nicole",
@@ -349,7 +351,9 @@ class Box:
     def say(self, voice, text, chime=False, whisper=False, casual=False, opts=None):
         t = clean(text, self.cap)
         if t and voice:
-            self.q.put((voice, t, chime, whisper, casual, opts or {}, time.perf_counter()))
+            opts = opts if opts is not None else {}
+            opts["id"] = next(LINE_IDS)
+            self.q.put((voice, t, chime, whisper, casual, opts, time.perf_counter()))
         return self.q.qsize()
 
     def worker(self):
@@ -359,7 +363,7 @@ class Box:
             self.player.skip.clear()
             parts, chunks = (casual_chunks(text) if casual else sentences(text)), queue.Queue(maxsize=2)
             rec = {"ts": datetime.datetime.now().astimezone().isoformat(timespec="seconds"), "voice": voice,
-                   "chars": len(text), "sentences": len(parts), "whisper": whisper, "synth_ms": []}
+                   "chars": len(text), "sentences": len(parts), "whisper": whisper, "synth_ms": [], "id": opts.get("id")}
 
             def produce():
                 try:
@@ -375,26 +379,31 @@ class Box:
                 chunks.put(None)
             threading.Thread(target=produce, daemon=True).start()
             first = True
-            while True:
-                c = chunks.get()
-                if c is None:
-                    break
-                if first:
-                    if opts.get("alarm"):
-                        self.player.play(*make_alarm(opts["alarm"] if opts["alarm"] in ALARMS else ALARM_DEFAULT["kind"]))
-                    elif chime:
-                        self.player.play(*self.chime)
-                    rec["first_audio_ms"] = round((time.perf_counter() - t_in) * 1000)
-                    first = False
-                self.player.play(*c)
-                if opts.get("pause_ms"):
-                    import numpy as np
-                    self.player.play(np.zeros(int(c[1] * opts["pause_ms"] / 1000), np.float32), c[1])   # the extra pause after each sentence
-            rec["skipped"] = self.player.skip.is_set()
+            try:
+                while True:
+                    c = chunks.get()
+                    if c is None:
+                        break
+                    if first:
+                        if opts.get("alarm"):
+                            self.player.play(*make_alarm(opts["alarm"] if opts["alarm"] in ALARMS else ALARM_DEFAULT["kind"]))
+                        elif chime:
+                            self.player.play(*self.chime)
+                        rec["first_audio_ms"] = round((time.perf_counter() - t_in) * 1000)
+                        first = False
+                    self.player.play(*c)
+                    if opts.get("pause_ms"):
+                        import numpy as np
+                        self.player.play(np.zeros(int(c[1] * opts["pause_ms"] / 1000), np.float32), c[1])   # the extra pause after each sentence
+            except Exception as e:   # a failed playback (a device gone, say) is recorded; the next line still gets its turn
+                rec["error"] = rec.get("error") or "play: " + repr(e)[:160]
+                self.player.skip.set()
+            rec["skipped"] = self.player.skip.is_set() and "error" not in rec
             rec["done_ms"] = round((time.perf_counter() - t_in) * 1000)
             with open(self.log_path, "a", encoding="utf-8") as fh:
                 fh.write(json.dumps(rec) + "\n")
             print("spoke", json.dumps(rec), flush=True)
+            SPOKEN.append({k: rec.get(k) for k in ("id", "ts", "voice", "chars", "done_ms", "skipped", "error")})
             self.busy = False
             self.q.task_done()
 
@@ -434,7 +443,8 @@ class Computer:
                 return {"queued": 0, "held": True}
             whisper = True
         v = self.eng.pick(voice, self.voice) if voice else self.voice
-        return {"queued": self.box.say(v, text, chime=True, whisper=whisper, casual=casual, opts=style_opts(style)), "voice": v, "whisper": whisper}
+        opts = style_opts(style)
+        return {"queued": self.box.say(v, text, chime=True, whisper=whisper, casual=casual, opts=opts), "id": opts.get("id"), "voice": v, "whisper": whisper}
 
     def morning_loop(self):
         briefed = None
@@ -555,7 +565,8 @@ def serve(computer, port):
                 self.reply(200, {"voices": sorted(computer.eng.voices), "voice": computer.voice})
             elif self.path == "/health":
                 self.reply(200, {"queue": computer.box.q.qsize(), "busy": computer.box.busy, "voice": computer.voice, "engines": computer.eng.info,
-                                 "quiet_now": computer.quiet_now(), "held": computer.held, "brain": computer.cfg["brain"].get("mode")})
+                                 "quiet_now": computer.quiet_now(), "held": computer.held, "brain": computer.cfg["brain"].get("mode"),
+                                 "voices": len(computer.eng.voices), "spoken": list(SPOKEN)[-20:]})
             else:
                 self.reply(404, {"error": "not found"})
 

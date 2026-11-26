@@ -2,6 +2,7 @@
 runtime/
 models/
 logs/
+cache/
 config/install.json
 *.part
 # edit history and edit receipts kept beside files on the maker's PC

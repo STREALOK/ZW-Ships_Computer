@@ -21,7 +21,7 @@ Options: --port 8765 | --exit-with PID (stop when that process ends; the Observa
          --cpu (Kokoro only) | --selftest (the text and time rules, no audio, no models)
 Made by Rook and Claudia, 2026.
 """
-import argparse, collections, ctypes, datetime, glob, http.server, itertools, json, os, queue, random, re, sys, threading, time, urllib.request
+import argparse, collections, ctypes, datetime, glob, hashlib, http.server, itertools, json, os, queue, random, re, subprocess, sys, threading, time, urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.environ.update(HF_HUB_DISABLE_TELEMETRY="1", HF_HUB_OFFLINE="1", DO_NOT_TRACK="1")
@@ -39,6 +39,12 @@ URL_RE = re.compile(r"(https?://\S+|www\.\S+)", re.I)
 QUIT_HOOKS = []
 LINE_IDS = itertools.count(1)            # every queued line gets an id, so the Observatory plugin can follow it to «spoken»
 SPOKEN = collections.deque(maxlen=30)    # the last lines' ends: id, ts, voice, chars, done_ms, skipped, error
+CACHE_DIR = os.path.join(ROOT, "cache")  # every acted sentence saved; a repeat plays the file
+CACHE_CAP_MB = 500
+STALE_S = 300                            # a notice that waited longer than this is dropped, not played late
+STATS = {"recent": collections.deque(maxlen=12), "gpu": {}, "ram": {}, "verdict": "starting", "plain": "Nicole is starting.",
+         "minimum": "", "best_s": None, "best_free_mb": None, "warned_at": 0.0, "errors": collections.deque(maxlen=20),
+         "cache_hits": 0, "cache_saves": 0, "dropped": 0, "started": datetime.datetime.now().astimezone().isoformat(timespec="seconds")}
 DEFAULTS = {
     "captain": "Commander",
     "voice": "c:nicole",
@@ -171,6 +177,9 @@ def selftest():
     ok &= sentences("Hi! How are you? Fine.") == ["Hi!", "How are you?", "Fine."]
     ok &= untag("[sigh] Fine. [chuckle] There.") == "Fine. There."
     ok &= casual_chunks("Hi! How are you? Fine.") == ["Hi! How are you? Fine."]
+    ok &= diag_state({"busy_pct": 100, "vram_used_mb": 7516, "vram_total_mb": 8192, "vram_free_mb": 676}, {}, 9.0, 20, 8, True)["verdict"] == "slow"
+    ok &= diag_state({"busy_pct": 30, "vram_free_mb": 3000}, {}, 1.3, 0, 0, True)["verdict"] == "ready"
+    ok &= diag_state({}, {}, 12.0, 0, 1, True)["verdict"] == "stuck" and diag_state({}, {}, None, 0, 0, False)["verdict"] == "plain"
     ok &= casual_chunks("a" * 150 + ". " + "b" * 100 + ".") == ["a" * 150 + ".", "b" * 100 + "."]
     ok &= style_text("Found one. Big one.", "surprised", 1) == "[surprised] Found one. Big one."
     ok &= style_text("Found one. Big one.", "surprised", 2) == "[surprised] Found one. [surprised] Big one."
@@ -212,6 +221,118 @@ def github_token():
         return dpapi_decrypt(bytes.fromhex(hexblob)).decode("utf-16-le").strip()
     except (FileNotFoundError, ValueError, OSError):
         return ""
+
+
+# ---------- how she's doing: monitors, a plain verdict, the minimum, the line cache, a report ----------
+def gpu_now():
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=name,utilization.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"],
+                             capture_output=True, text=True, timeout=3, creationflags=0x08000000).stdout.strip().splitlines()[0]
+        name, util, used, total = [x.strip() for x in out.split(",")]
+        return {"name": name, "busy_pct": int(util), "vram_used_mb": int(used), "vram_total_mb": int(total), "vram_free_mb": int(total) - int(used)}
+    except Exception as e:
+        return {"error": "no NVIDIA reading: " + repr(e)[:80]}
+
+
+def ram_now():
+    try:
+        class MS(ctypes.Structure):
+            _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong), ("ullTotalPhys", ctypes.c_ulonglong),
+                        ("ullAvailPhys", ctypes.c_ulonglong), ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                        ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong), ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+        m = MS(); m.dwLength = ctypes.sizeof(MS)
+        ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
+        gb = lambda b: round(b / 2 ** 30, 1)
+        return {"ram_used_pct": int(m.dwMemoryLoad), "ram_free_gb": gb(m.ullAvailPhys), "ram_total_gb": gb(m.ullTotalPhys),
+                "commit_free_gb": gb(m.ullAvailPageFile), "commit_total_gb": gb(m.ullTotalPageFile)}
+    except Exception as e:
+        return {"error": repr(e)[:80]}
+
+
+def recent_speed():
+    r = sorted(list(STATS["recent"])[-5:])
+    return r[len(r) // 2] if r else None
+
+
+def diag_state(gpu, ram, speed, oldest_wait, queued, acted):
+    """the verdict in plain words (pure; selftested): ready, slow or stuck, why, and what to do"""
+    why = []
+    if gpu.get("vram_free_mb") is not None and gpu["vram_free_mb"] < 700:
+        why.append(f"the graphics card's memory is nearly full ({gpu['vram_used_mb']:,} of {gpu['vram_total_mb']:,} MB used)")
+    if gpu.get("busy_pct", 0) >= 95:
+        why.append(f"the graphics card is {gpu['busy_pct']}% busy")
+    if ram.get("ram_used_pct", 0) >= 92:
+        why.append(f"the PC's memory is {ram['ram_used_pct']}% used")
+    if ram.get("commit_free_gb", 99) < 2:
+        why.append("Windows' memory and pagefile are almost used up")
+    because = (" because " + " and ".join(why)) if why else ""
+    if not acted:
+        return {"verdict": "plain", "plain": "Nicole is using her plain voice: her acted voice needs an NVIDIA graphics card she can use."}
+    if (speed is not None and speed > 10) or oldest_wait > 60:
+        return {"verdict": "stuck", "plain": f"Nicole is stuck{because}: {queued} line(s) waiting, the oldest for {oldest_wait:.0f} s. "
+                "Close a game or some browser tabs to free the graphics card, and she'll catch up."}
+    if (speed is not None and speed > 4) or why:
+        s = f" ({speed:.0f} s per sentence)" if speed else ""
+        return {"verdict": "slow", "plain": f"Nicole is slow{s}{because}. Close or lower a game, or some browser tabs, for her full speed."}
+    s = f" about {speed:.1f} s per sentence" if speed else " waiting for her first line"
+    return {"verdict": "ready", "plain": f"Nicole is ready:{s}."}
+
+
+def cached_synth(eng, voice, text, whisper=False, temperature=None):
+    """acted lines are saved by voice, variety, whisper and text; a repeat plays the saved file at once"""
+    if eng.voices.get(voice, ("", None))[0] != "cbox":
+        return eng.synth(voice, text, whisper, temperature)
+    p = os.path.join(CACHE_DIR, hashlib.sha1(f"{voice}|{temperature or ''}|{whisper}|{text}".encode("utf-8")).hexdigest() + ".wav")
+    try:
+        if os.path.exists(p):
+            import soundfile as sf
+            a, sr = sf.read(p, dtype="float32")
+            os.utime(p, None); STATS["cache_hits"] += 1
+            return a, sr
+    except Exception:
+        pass
+    a, sr = eng.synth(voice, text, whisper, temperature)
+    try:
+        import soundfile as sf
+        os.makedirs(CACHE_DIR, exist_ok=True)
+        tmp = p + ".part.wav"
+        sf.write(tmp, a, sr, subtype="FLOAT"); os.replace(tmp, p)
+        STATS["cache_saves"] += 1
+        if STATS["cache_saves"] % 50 == 1:
+            files = sorted(glob.glob(os.path.join(CACHE_DIR, "*.wav")), key=os.path.getmtime)
+            total = sum(os.path.getsize(f) for f in files)
+            while files and total > CACHE_CAP_MB * 2 ** 20:
+                f = files.pop(0); total -= os.path.getsize(f); os.remove(f)
+    except Exception:
+        pass
+    return a, sr
+
+
+def report_text(computer):
+    """one block to copy and send back: numbers and timings, never what was said"""
+    import platform
+    from importlib import metadata
+    def ver(p):
+        try:
+            return metadata.version(p)
+        except Exception:
+            return "-"
+    q = list(computer.box.q.queue)
+    files = glob.glob(os.path.join(CACHE_DIR, "*.wav"))
+    lines = ["ZW Ship's Computer diagnostic report (copy all of it and send it back)",
+             "time: " + datetime.datetime.now().astimezone().isoformat(timespec="seconds") + " | started: " + STATS["started"],
+             "verdict: " + STATS["verdict"] + " | " + STATS["plain"], "minimum: " + (STATS["minimum"] or "-"),
+             "graphics card: " + json.dumps(STATS["gpu"]), "memory: " + json.dumps(STATS["ram"]),
+             f"speed: recent s/sentence {[round(x, 1) for x in STATS['recent']]} | best {STATS['best_s']} s at {STATS['best_free_mb']} MB free",
+             f"queue: {len(q)} | dropped as too late {STATS['dropped']}",
+             f"cache: {len(files)} files, {round(sum(os.path.getsize(f) for f in files) / 2 ** 20, 1)} MB, hits {STATS['cache_hits']}, saves {STATS['cache_saves']}",
+             "voices: " + str(len(computer.eng.voices)) + " | engines: " + json.dumps(computer.eng.info),
+             "config: " + json.dumps({k: computer.cfg.get(k) for k in ("mode", "brain_gpu", "voice", "quiet", "quiet_mode", "alarm_sound")}) + " | brain: " + str(computer.cfg["brain"].get("mode")),
+             f"versions: python {platform.python_version()} | {platform.platform()} | torch {ver('torch')} | chatterbox-tts {ver('chatterbox-tts')} | kokoro-onnx {ver('kokoro-onnx')} | onnxruntime {ver('onnxruntime')}",
+             "last lines (id, time, voice, chars, done ms, error):"]
+    lines += [f"  {e.get('id')} {str(e.get('ts'))[11:19]} {e.get('voice')} {e.get('chars')} {e.get('done_ms')} {e.get('error') or ''}" for e in list(SPOKEN)[-20:]]
+    lines += ["errors:"] + ["  " + e for e in STATS["errors"]] + ["(end of report)"]
+    return "\n".join(lines)
 
 
 # ---------- engines ----------
@@ -359,6 +480,13 @@ class Box:
     def worker(self):
         while True:
             voice, text, chime, whisper, casual, opts, t_in = self.q.get()
+            waited = time.perf_counter() - t_in
+            if opts.get("kind") == "notice" and waited > STALE_S:   # too late to matter: dropped, and said so
+                STATS["dropped"] += 1
+                SPOKEN.append({"id": opts.get("id"), "ts": datetime.datetime.now().astimezone().isoformat(timespec="seconds"), "voice": voice,
+                               "chars": len(text), "done_ms": None, "skipped": True, "error": f"dropped: it waited {waited:.0f} s, too late to matter"})
+                self.q.task_done()
+                continue
             self.busy = True
             self.player.skip.clear()
             parts, chunks = (casual_chunks(text) if casual else sentences(text)), queue.Queue(maxsize=2)
@@ -371,7 +499,7 @@ class Box:
                         if self.player.skip.is_set():
                             break
                         t0 = time.perf_counter()
-                        a, sr = self.eng.synth(voice, s, whisper, opts.get("temperature"))
+                        a, sr = cached_synth(self.eng, voice, s, whisper, opts.get("temperature"))
                         rec["synth_ms"].append(round((time.perf_counter() - t0) * 1000))
                         chunks.put((a, sr))
                 except Exception as e:
@@ -404,6 +532,13 @@ class Box:
                 fh.write(json.dumps(rec) + "\n")
             print("spoke", json.dumps(rec), flush=True)
             SPOKEN.append({k: rec.get(k) for k in ("id", "ts", "voice", "chars", "done_ms", "skipped", "error")})
+            if rec.get("error"):
+                STATS["errors"].append(f"{rec['ts'][11:19]} line {rec.get('id')}: {rec['error']}")
+            elif voice.startswith("c:") and rec["synth_ms"]:
+                per = sum(rec["synth_ms"]) / len(rec["synth_ms"]) / 1000
+                STATS["recent"].append(per)
+                if STATS["best_s"] is None or per < STATS["best_s"]:
+                    STATS["best_s"], STATS["best_free_mb"] = round(per, 2), STATS["gpu"].get("vram_free_mb")
             self.busy = False
             self.q.task_done()
 
@@ -418,6 +553,7 @@ class Computer:
         self.recent, self.held, self.chat = {}, 0, []
         self.voice = eng.pick(cfg.get("voice"), cfg.get("fallback_voice"))
         threading.Thread(target=self.morning_loop, daemon=True).start()
+        threading.Thread(target=self.monitor_loop, daemon=True).start()
         if cfg.get("greet_on_start") and not self.quiet_now():
             self.announce(random.choice(cfg.get("greetings") or DEFAULTS["greetings"]))
 
@@ -444,7 +580,45 @@ class Computer:
             whisper = True
         v = self.eng.pick(voice, self.voice) if voice else self.voice
         opts = style_opts(style)
+        opts["kind"] = "notice"
         return {"queued": self.box.say(v, text, chime=True, whisper=whisper, casual=casual, opts=opts), "id": opts.get("id"), "voice": v, "whisper": whisper}
+
+    def monitor_loop(self):
+        """every 5 s: the graphics card, memory and her own speed, said in plain words; when she turns slow or stuck,
+        her plain CPU voice says so at once, past the queue (at most once in 10 minutes; never in quiet hours)"""
+        last, first = "ready", True
+        while True:
+            try:
+                q = list(self.box.q.queue)
+                oldest = max([time.perf_counter() - item[2] for item in q], default=0.0)
+                STATS["gpu"], STATS["ram"] = gpu_now(), ram_now()
+                st = diag_state(STATS["gpu"], STATS["ram"], recent_speed(), oldest, len(q), any(v.startswith("c:") for v in self.eng.voices))
+                STATS.update(st)
+                if STATS["best_s"]:
+                    STATS["minimum"] = (f"her full voice ran best at {STATS['best_s']} s a sentence, with "
+                                        f"{STATS['best_free_mb'] if STATS['best_free_mb'] is not None else '?'} MB of graphics memory free")
+                if st["verdict"] in ("slow", "stuck") and last == "ready" and not self.quiet_now() and time.time() - STATS["warned_at"] > 600:
+                    STATS["warned_at"] = time.time()
+                    threading.Thread(target=self.warn_plain, daemon=True).start()
+                if first and self.cfg.get("greet_on_start") and st["verdict"] in ("slow", "stuck", "plain") and not self.quiet_now():
+                    self.announce("Starting up. " + st["plain"], "high")   # his ask: context-aware initiation, plain words
+                first = False
+                last = st["verdict"]
+            except Exception as e:
+                STATS["errors"].append("monitor: " + repr(e)[:160])
+            time.sleep(5)
+
+    def warn_plain(self):
+        """her plain Kokoro voice, straight to the speakers, not through the waiting queue"""
+        try:
+            if self.eng.kokoro is None:
+                return
+            s, sr = self.eng.kokoro.create("Heads up, captain. The graphics card is too busy, so my full voice is running slow. "
+                                               "Close or lower a game, or some browser tabs, and I'll catch up.", voice="af_nicole", speed=1.0, lang="en-us")
+            import numpy as np
+            Player().play(np.asarray(s, dtype=np.float32), sr)
+        except Exception as e:
+            STATS["errors"].append("warning: " + repr(e)[:160])
 
     def morning_loop(self):
         briefed = None
@@ -493,6 +667,8 @@ textarea{width:100%;box-sizing:border-box;min-height:70px}.row{display:flex;gap:
 <h1>Ship's Computer</h1>
 <textarea id="t" placeholder="Type a line, Enter to speak it"></textarea>
 <div class="row"><select id="v"></select><button id="s">Speak</button><button id="k">Skip</button></div>
+<div id="diag" style="margin:10px 0 4px;padding:8px 10px;border:1px solid #55534a;border-radius:8px">checking how Nicole is doing...</div>
+<div class="row"><button id="rep">Copy diagnostic report</button></div>
 <div id="st">loading voices</div>
 <h3>Chat with the computer</h3><div id="log"></div>
 <div class="row"><input id="ci" style="flex:1" placeholder="Say something, Enter to send"><button id="cs">Send</button></div>
@@ -501,6 +677,13 @@ const $=id=>document.getElementById(id), st=$('st');
 fetch('/voices').then(r=>r.json()).then(j=>{for(const v of j.voices){const o=document.createElement('option');o.value=o.textContent=v;if(v===j.voice)o.selected=true;$('v').appendChild(o)} st.textContent=j.voices.length+' voices'});
 async function post(p,b){const r=await fetch(p,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});return [r.ok,await r.json()]}
 async function say(){const t=$('t').value.trim(); if(!t)return; const [ok,j]=await post('/say',{voice:$('v').value,text:t}); st.textContent=ok?'speaking':'refused: '+(j.error||'')}
+async function diag(){try{const j=await (await fetch('/diag')).json();const c={ready:'#2aff8a',slow:'#ffb84d',stuck:'#ff4d4d',plain:'#4da6ff'}[j.verdict]||'#c2c0b6';
+ const d=$('diag');d.textContent='';const b=document.createElement('b');b.style.color=c;b.textContent='\u25cf '+j.verdict+'  ';d.appendChild(b);d.appendChild(document.createTextNode(j.plain||''));
+ if(j.minimum){const m=document.createElement('div');m.style.opacity='.75';m.textContent=j.minimum;d.appendChild(m)}}catch(e){$('diag').textContent='\u25cb the speak box is not answering'}}
+diag(); setInterval(diag,5000);
+$('rep').onclick=async()=>{const t=await (await fetch('/diag/report')).text();
+ try{await navigator.clipboard.writeText(t);st.textContent='diagnostic report copied: paste it to whoever helps you'}
+ catch(e){const a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();document.execCommand('copy');a.remove();st.textContent='diagnostic report copied'}};
 function line(w,t){const d=document.createElement('div');d.style.margin='4px 0';d.textContent=w+': '+t;$('log').appendChild(d);$('log').scrollTop=1e9}
 async function chat(){const m=$('ci').value.trim(); if(!m)return; line('You',m); $('ci').value=''; st.textContent='thinking';
  const [ok,j]=await post('/chat',{message:m}); if(ok){line('Computer',j.reply);st.textContent='speaking'} else st.textContent='refused: '+(j.error||'')}
@@ -563,6 +746,12 @@ def serve(computer, port):
                 self.wfile.write(data)
             elif self.path == "/voices":
                 self.reply(200, {"voices": sorted(computer.eng.voices), "voice": computer.voice})
+            elif self.path == "/diag":
+                self.reply(200, {k: (list(v) if isinstance(v, collections.deque) else v) for k, v in STATS.items()})
+            elif self.path == "/diag/report":
+                data = report_text(computer).encode("utf-8")
+                self.send_response(200); self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
             elif self.path == "/health":
                 self.reply(200, {"queue": computer.box.q.qsize(), "busy": computer.box.busy, "voice": computer.voice, "engines": computer.eng.info,
                                  "quiet_now": computer.quiet_now(), "held": computer.held, "brain": computer.cfg["brain"].get("mode"),

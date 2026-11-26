@@ -120,6 +120,25 @@ can switch off in its settings. Nothing leaves your PC except:
 - the downloads at install time;
 - your chat messages, if you choose the GitHub brain.
 
+## When she's slow or silent
+
+Her page (http://127.0.0.1:8765/) and the Nicole tab in Observatory both say how she's doing, in plain words, every
+few seconds:
+
+- **ready**, with her speed;
+- **slow** or **stuck**, with the reason and what to do;
+- **plain voice**, when this PC can't run her acted voice.
+
+The usual reason is the graphics card's memory. Her acted voice needs about 1 GB free on the card, and games, browsers
+and other programs that draw with the card all take from the same memory. Closing a game or some browser tabs frees
+it, and she catches up. When she turns slow, her plain voice tells you once, at once, instead of going quiet. A notice
+that waited more than 5 minutes is dropped instead of played late, and the page lists it.
+
+Her acted lines are saved under `cache\`, so a line she has said before plays at once.
+
+**Something wrong?** Press **Copy diagnostic report**, on her page or on the Nicole tab, and send what it copies to
+whoever helps you. It holds the numbers, her timings, the versions and any errors, never what she said.
+
 ## Moved the folder?
 
 Run `INSTALL.bat` again. It re-points Python to the new place and tells the plugin where the folder is now. Files

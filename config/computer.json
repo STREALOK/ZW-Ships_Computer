@@ -8,5 +8,6 @@
  "quiet_mode": "hold",
  "morning_brief": "08:00",
  "greet_on_start": true,
- "cap": 300
+ "cap": 300,
+ "alarm_sound": "warm"
 }

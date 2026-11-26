@@ -4,6 +4,8 @@
 // the plugin starts the ship's computer with Observatory, and the computer stops itself when Observatory closes.
 // Everything stays on 127.0.0.1; if the computer is not running, a notice is dropped quietly.
 // Made by Rook and Claudia, 2026. MIT licence.
+// v0.4.2: "alarm" takes true (the speak box's everyday bell) or a sound name: warm, deep, pulse, bells; a notice log
+//         (%LOCALAPPDATA%\ZW-ShipsComputer\notices.jsonl, 1 MB then rolled to notices.old.jsonl) for writing callouts.
 // v0.4.1: alarm bells per callout; "all" and "not" word lists, so a possible find and a confirmed one take different
 //         callouts; Test a possible and Test a confirmed callout.
 // v0.4.0: whisper always or in set hours (or silent then), mood and intensity, extra pause, pace, variety, callouts file,
@@ -88,6 +90,9 @@ namespace ObservatoryNicole
         [SettingDisplayName("Callouts file (JSON list: match, all, not, say, mood, intensity, urgent, alarm, voice, pause_ms)")]
         public string CalloutsFile { get; set; } = @"%LOCALAPPDATA%\ZW-ShipsComputer\callouts.json";
 
+        [SettingDisplayName("Keep a notice log for writing callouts (notices.jsonl beside the callouts file)")]
+        public bool NoticeLog { get; set; } = true;
+
         [SettingDisplayName("Test a possible find (a made-up Stratum Tectonicas notice)")]
         [System.Text.Json.Serialization.JsonIgnore]
         public Action TestCallout { get; internal set; }
@@ -102,7 +107,7 @@ namespace ObservatoryNicole
         public string Match { get; set; }
         public List<string> All { get; set; }
         public List<string> Not { get; set; }
-        public bool? Alarm { get; set; }
+        public JsonElement Alarm { get; set; }
         public string Say { get; set; }
         public string Mood { get; set; }
         public int? Intensity { get; set; }
@@ -127,8 +132,8 @@ namespace ObservatoryNicole
             {
                 if (!StartKit()) Speak("Commander. [chuckle] Nicole here. Observatory link is green.", true, null);
             };
-            settings.TestCallout = () => Handle("Stratum Tectonicas", "Possible biological signal on this planet");
-            settings.TestConfirmed = () => Handle("Stratum Tectonicas", "Confirmed: scan complete");
+            settings.TestCallout = () => Handle("Stratum Tectonicas", "Possible biological signal on this planet", true);
+            settings.TestConfirmed = () => Handle("Stratum Tectonicas", "Confirmed: scan complete", true);
         }
 
         public AboutInfo AboutInfo => new AboutInfo
@@ -140,7 +145,7 @@ namespace ObservatoryNicole
         };
         public string Name => "Nicole (ship's computer)";
         public string ShortName => "Nicole";
-        public string Version => "0.4.1";
+        public string Version => "0.4.2";
         public PluginUI PluginUI => new PluginUI(PluginUI.UIType.None, null);
         public object Settings
         {
@@ -200,9 +205,10 @@ namespace ObservatoryNicole
         public void UpdateNotification(NotificationArgs args) { }
         public void CancelNotification(Guid guid) { }
 
-        void Handle(string title, string detail)
+        void Handle(string title, string detail, bool test = false)
         {
-            Callout rule = MatchCallout(title + " " + detail);
+            Callout rule = MatchCallout(title + " " + detail, out int index);
+            LogNotice(title, detail, index, rule, test);
             string prefix = (settings.Prefix ?? "").Trim();
             string text;
             if (rule != null && !string.IsNullOrWhiteSpace(rule.Say))
@@ -216,8 +222,9 @@ namespace ObservatoryNicole
         }
 
         // The callouts file is read again whenever it changes on disk; a broken file is skipped, never fatal.
-        Callout MatchCallout(string haystack)
+        Callout MatchCallout(string haystack, out int index)
         {
+            index = -1;
             try
             {
                 string path = Environment.ExpandEnvironmentVariables(settings.CalloutsFile ?? "");
@@ -229,8 +236,8 @@ namespace ObservatoryNicole
                     calloutsPath = path;
                     calloutsStamp = stamp;
                 }
-                foreach (var c in callouts)
-                    if (Fits(c, haystack)) return c;
+                for (int i = 0; i < callouts.Count; i++)
+                    if (Fits(callouts[i], haystack)) { index = i; return callouts[i]; }
             }
             catch { }
             return null;
@@ -246,6 +253,44 @@ namespace ObservatoryNicole
             if (c.All != null) foreach (var w in c.All) if (!has(w)) return false;
             if (c.Not != null) foreach (var w in c.Not) if (has(w)) return false;
             return true;
+        }
+
+        static readonly object LogLock = new object();
+
+        // one JSON line per notice heard: time, title, detail, the rule that fit (1-based) or none, and whether it was a test
+        void LogNotice(string title, string detail, int index, Callout rule, bool test)
+        {
+            if (!settings.NoticeLog) return;
+            try
+            {
+                string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ZW-ShipsComputer");
+                Directory.CreateDirectory(dir);
+                string p = Path.Combine(dir, "notices.jsonl");
+                string line = JsonSerializer.Serialize(new Dictionary<string, object>
+                {
+                    ["ts"] = DateTime.Now.ToString("yyyy-MM-ddTHH:mm:sszzz"),
+                    ["title"] = title,
+                    ["detail"] = detail,
+                    ["rule"] = index >= 0 ? index + 1 : null,
+                    ["match"] = rule?.Match,
+                    ["test"] = test,
+                });
+                lock (LogLock)
+                {
+                    if (File.Exists(p) && new FileInfo(p).Length > 1_000_000) File.Move(p, Path.Combine(dir, "notices.old.jsonl"), true);
+                    File.AppendAllText(p, line + "\n", new UTF8Encoding(false));
+                }
+            }
+            catch { }
+        }
+
+        // "alarm": true rings the speak box's everyday bell; a sound name (warm, deep, pulse, bells) rings that one
+        static object AlarmOf(Callout rule)
+        {
+            if (rule == null) return false;
+            if (rule.Alarm.ValueKind == JsonValueKind.True) return true;
+            if (rule.Alarm.ValueKind == JsonValueKind.String) return rule.Alarm.GetString();
+            return false;
         }
 
         static bool InWindow(DateTime now, string from, string until)
@@ -273,7 +318,7 @@ namespace ObservatoryNicole
                     ["pause_ms"] = rule?.Pause_ms ?? settings.PauseMs,
                     ["pace"] = settings.Casual ? "casual" : "steady",
                     ["temperature"] = settings.Variety / 100.0,
-                    ["alarm"] = rule?.Alarm ?? false,
+                    ["alarm"] = AlarmOf(rule),
                 };
                 // the content type rides on the content object, never on the request headers
                 _ = Http.PostAsync(settings.Endpoint, new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json"));

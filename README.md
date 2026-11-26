@@ -63,7 +63,9 @@ Options, typed after `INSTALL.bat` in a command window:
   casual pace (sentences made together), and variety (50 calm to 120 lively). Moods are Chatterbox tags, so they act
   only on the GPU voice.
 - **Callouts:** a JSON file of your own lines for notices that matter. **Test a possible find** and **Test a confirmed
-  find** fire made-up Stratum Tectonicas notices.
+  find** fire made-up Stratum Tectonicas notices. **Keep a notice log** writes every notice she hears to
+  `%LOCALAPPDATA%\ZW-ShipsComputer\notices.jsonl`: time, title, detail, and which rule fit. That's the real
+  wording, for writing your own rules. It rolls over at 1 MB.
 
 **Callouts.** The file is `%LOCALAPPDATA%\ZW-ShipsComputer\callouts.json`; the installer starts it from
 [`observatory/callouts.example.json`](observatory/callouts.example.json). Each entry has these fields:
@@ -74,7 +76,9 @@ Options, typed after `INSTALL.bat` in a command window:
 - `say`: your own line, with `{prefix}`, `{title}` and `{detail}` filled in.
 - `mood` and `intensity`, as in Style.
 - `urgent`: speak even in quiet or silent hours.
-- `alarm`: alarm bells before the line instead of the chime.
+- `alarm`: an alarm sound before the line instead of the chime. `true` rings the everyday bell, which is
+  `alarm_sound` in `config\computer.json` (warm unless you change it). A sound name rings that sound: `warm` (a round
+  bell), `deep` (a low ship's bell), `pulse` (soft two-tone pulses, for the urgent) or `bells` (bright struck bells).
 - `voice` and `pause_ms`.
 
 The file is read again whenever it changes, and a broken file is skipped, never fatal.
@@ -95,8 +99,9 @@ The file is read again whenever it changes, and a broken file is skipped, never 
 
 ## Privacy
 
-She listens on `127.0.0.1` only, refuses requests from web pages on other sites, and her logs keep timings and
-lengths, never what was said. Nothing leaves your PC except:
+She listens on `127.0.0.1` only, and refuses requests from web pages on other sites. Her logs keep timings and
+lengths, never what was said. The one exception is the plugin's notice log of Observatory's own notices, which you
+can switch off in its settings. Nothing leaves your PC except:
 
 - the downloads at install time;
 - your chat messages, if you choose the GitHub brain.

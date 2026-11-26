@@ -46,6 +46,7 @@ DEFAULTS = {
     "quiet_mode": "hold",
     "morning_brief": "08:00",
     "greet_on_start": True,
+    "alarm_sound": "warm",
     "cap": 300,
     "persona": ("You are Nicole, the ship's computer: warm, witty, a little cheeky and playful, and fond of {captain}. "
                 "You speak out loud, so answer in one to three short sentences of plain speech, with no lists, no emoji "
@@ -144,7 +145,8 @@ def style_opts(body):
             o["temperature"] = round(min(1.2, (o["temperature"] or 0.8) + 0.15), 2)
     except (TypeError, ValueError):
         pass
-    o["alarm"] = bool(body.get("alarm"))
+    al = body.get("alarm")
+    o["alarm"] = al if al in ALARMS else ("default" if al else "")
     return o
 
 
@@ -173,7 +175,8 @@ def selftest():
     ok &= style_text("Found one. Big one.", "surprised", 3) == "[surprised] Found one! [surprised] Big one!"
     ok &= style_text("Found one.", "nonsense", 3) == "Found one." and style_text("Found one.", "happy", 0) == "Found one."
     ok &= style_opts({"pause_ms": 99999, "temperature": 5})["pause_ms"] == 3000 and style_opts({"temperature": 5})["temperature"] == 1.2
-    ok &= style_opts({"intensity": 3})["temperature"] == 0.95 and style_opts({"alarm": True})["alarm"] and not style_opts({})["alarm"] and style_opts({})["temperature"] is None
+    ok &= style_opts({"intensity": 3})["temperature"] == 0.95 and style_opts({"alarm": True})["alarm"] == "default" and not style_opts({})["alarm"]
+    ok &= style_opts({"alarm": "pulse"})["alarm"] == "pulse" and all(len(make_alarm(k)[0]) > 24000 for k in ALARMS) and style_opts({})["temperature"] is None
     ok &= in_window("23:30", ["23:00", "08:00"]) and in_window("07:59", ["23:00", "08:00"])
     ok &= not in_window("08:00", ["23:00", "08:00"]) and not in_window("12:00", ["23:00", "08:00"])
     ok &= in_window("13:00", ["12:00", "14:00"]) and not in_window("14:00", ["12:00", "14:00"]) and not in_window("13:00", None)
@@ -300,18 +303,39 @@ def make_chime(sr=24000):
     gap = lambda d: np.zeros(int(sr * d), np.float32)
     return np.concatenate([tone(880, 0.09), gap(0.03), tone(1320, 0.13), gap(0.12)]), sr
 
-def make_alarm(sr=24000):
-    """alarm bells: our own struck bells (a fundamental and three inharmonic partials, each decaying), two rising rounds
-    of ding-ding-DONG; louder and brighter than the chime, made here, no clip from anywhere"""
-    import numpy as np
+ALARMS = ("warm", "deep", "pulse", "bells")
+ALARM_DEFAULT = {"kind": "warm"}   # config\\computer.json alarm_sound sets it
 
-    def bell(f, d):
-        t = np.arange(int(sr * d)) / sr
-        s = sum(a * np.sin(2 * np.pi * f * m * t) * np.exp(-k * t) for m, a, k in ((1.0, 1.0, 4.0), (2.76, 0.5, 7.0), (5.40, 0.25, 11.0), (8.93, 0.12, 16.0)))
-        s = s * np.minimum(1.0, np.minimum(t / 0.003, (d - t) / 0.03))
-        return (0.34 * s / max(1e-9, float(np.max(np.abs(s))))).astype(np.float32)
+
+def make_alarm(kind="bells", sr=24000):
+    """alarm sounds, all made here, no clip from anywhere. warm (the everyday bell): lower and rounder, a hum below;
+    deep: a low ship's bell, three slow strikes; pulse (for the urgent): soft low two-tone pulses; bells: bright
+    struck bells"""
+    import numpy as np
+    tt = lambda d: np.arange(int(sr * d)) / sr
     gap = lambda d: np.zeros(int(sr * d), np.float32)
-    one = [bell(1046.5, 0.17), bell(1046.5, 0.17), bell(1318.5, 0.42)]
+    norm = lambda s, amp: (amp * s / max(1e-9, float(np.max(np.abs(s))))).astype(np.float32)
+
+    def bell(f, d, parts, attack):
+        t = tt(d)
+        s = sum(am * np.sin(2 * np.pi * f * m * t) * np.exp(-k * t) for m, am, k in parts)
+        return s * np.minimum(1.0, np.minimum(t / attack, (d - t) / 0.04))
+    if kind == "warm":
+        P = ((0.5, 0.35, 2.0), (1.0, 1.0, 3.0), (2.0, 0.30, 5.0), (3.0, 0.10, 8.0))
+        one = [norm(bell(587.3, 0.30, P, 0.006), 0.34), norm(bell(587.3, 0.30, P, 0.006), 0.34), norm(bell(440.0, 0.70, P, 0.006), 0.36)]
+        return np.concatenate(one + [gap(0.12)] + one + [gap(0.2)]), sr
+    if kind == "deep":
+        P = ((0.5, 0.45, 1.2), (1.0, 1.0, 1.8), (2.0, 0.25, 3.5), (2.4, 0.08, 5.0))
+        s = norm(bell(330.0, 0.85, P, 0.008), 0.40)
+        return np.concatenate([s, s, s, gap(0.2)]), sr
+    if kind == "pulse":
+        def tone(f, d):
+            t = tt(d)
+            return (np.sin(2 * np.pi * f * t) + 0.25 * np.sin(4 * np.pi * f * t)) * np.minimum(1.0, np.minimum(t / 0.015, (d - t) / 0.04))
+        one = [norm(tone(392.0, 0.22), 0.32), gap(0.06), norm(tone(523.3, 0.30), 0.32), gap(0.16)]
+        return np.concatenate(one * 3 + [gap(0.1)]), sr
+    P = ((1.0, 1.0, 4.0), (2.76, 0.5, 7.0), (5.40, 0.25, 11.0), (8.93, 0.12, 16.0))
+    one = [norm(bell(1046.5, 0.17, P, 0.003), 0.34), norm(bell(1046.5, 0.17, P, 0.003), 0.34), norm(bell(1318.5, 0.42, P, 0.003), 0.34)]
     return np.concatenate(one + [gap(0.10)] + one + [gap(0.18)]), sr
 
 
@@ -357,7 +381,7 @@ class Box:
                     break
                 if first:
                     if opts.get("alarm"):
-                        self.player.play(*make_alarm())
+                        self.player.play(*make_alarm(opts["alarm"] if opts["alarm"] in ALARMS else ALARM_DEFAULT["kind"]))
                     elif chime:
                         self.player.play(*self.chime)
                     rec["first_audio_ms"] = round((time.perf_counter() - t_in) * 1000)
@@ -379,6 +403,8 @@ class Box:
 class Computer:
     def __init__(self, eng, cfg, log_path):
         self.eng, self.cfg = eng, cfg
+        if cfg.get("alarm_sound") in ALARMS:
+            ALARM_DEFAULT["kind"] = cfg["alarm_sound"]
         self.box = Box(eng, int(cfg.get("cap") or 300), log_path)
         self.recent, self.held, self.chat = {}, 0, []
         self.voice = eng.pick(cfg.get("voice"), cfg.get("fallback_voice"))

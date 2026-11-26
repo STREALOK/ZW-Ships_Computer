@@ -102,6 +102,51 @@ def casual_chunks(text, limit=220):
     return out
 
 
+MOODS = {"happy", "surprised", "dramatic", "angry", "fear", "sarcastic", "narration", "crying", "laugh", "chuckle", "sigh",
+         "gasp", "advertisement", "whispering"}
+
+
+def style_text(text, mood="", intensity=0):
+    """mood and intensity by Chatterbox Turbo's own tags (Turbo ignores its exaggeration dial): 0 none; 1 the tag once at
+    the start; 2 the tag before every sentence; 3 that, and every full stop becomes an exclamation mark"""
+    mood = str(mood or "").strip().lower().strip("[]")
+    try:
+        intensity = max(0, min(3, int(intensity or 0)))
+    except (TypeError, ValueError):
+        intensity = 0
+    if mood not in MOODS or intensity == 0:
+        return text
+    tag = "[" + mood + "] "
+    if intensity == 1:
+        return tag + text
+    out = []
+    for s in sentences(text):
+        if intensity >= 3 and s.endswith(".") and not s.endswith(".."):
+            s = s[:-1] + "!"
+        out.append(tag + s)
+    return " ".join(out)
+
+
+def style_opts(body):
+    """the per-line options from a request body, clamped: pause_ms 0..3000, temperature 0.3..1.2 (intensity 3 adds 0.15)"""
+    o = {}
+    try:
+        o["pause_ms"] = max(0, min(3000, int(body.get("pause_ms") or 0)))
+    except (TypeError, ValueError):
+        o["pause_ms"] = 0
+    try:
+        t = float(body.get("temperature") or 0)
+        o["temperature"] = max(0.3, min(1.2, t)) if t else None
+    except (TypeError, ValueError):
+        o["temperature"] = None
+    try:
+        if int(body.get("intensity") or 0) >= 3:
+            o["temperature"] = round(min(1.2, (o["temperature"] or 0.8) + 0.15), 2)
+    except (TypeError, ValueError):
+        pass
+    return o
+
+
 def untag(text):
     return re.sub(r"\s+", " ", TAG_RE.sub(" ", text)).strip()
 
@@ -122,6 +167,12 @@ def selftest():
     ok &= untag("[sigh] Fine. [chuckle] There.") == "Fine. There."
     ok &= casual_chunks("Hi! How are you? Fine.") == ["Hi! How are you? Fine."]
     ok &= casual_chunks("a" * 150 + ". " + "b" * 100 + ".") == ["a" * 150 + ".", "b" * 100 + "."]
+    ok &= style_text("Found one. Big one.", "surprised", 1) == "[surprised] Found one. Big one."
+    ok &= style_text("Found one. Big one.", "surprised", 2) == "[surprised] Found one. [surprised] Big one."
+    ok &= style_text("Found one. Big one.", "surprised", 3) == "[surprised] Found one! [surprised] Big one!"
+    ok &= style_text("Found one.", "nonsense", 3) == "Found one." and style_text("Found one.", "happy", 0) == "Found one."
+    ok &= style_opts({"pause_ms": 99999, "temperature": 5})["pause_ms"] == 3000 and style_opts({"temperature": 5})["temperature"] == 1.2
+    ok &= style_opts({"intensity": 3})["temperature"] == 0.95 and style_opts({})["temperature"] is None
     ok &= in_window("23:30", ["23:00", "08:00"]) and in_window("07:59", ["23:00", "08:00"])
     ok &= not in_window("08:00", ["23:00", "08:00"]) and not in_window("12:00", ["23:00", "08:00"])
     ok &= in_window("13:00", ["12:00", "14:00"]) and not in_window("14:00", ["12:00", "14:00"]) and not in_window("13:00", None)
@@ -201,13 +252,14 @@ class Engines:
                 return v
         return next(iter(self.voices), None)
 
-    def synth(self, voice, text, whisper=False):
+    def synth(self, voice, text, whisper=False, temperature=None):
         import numpy as np
         kind, h = self.voices[voice]
         with self.lock:
             if kind == "cbox":
                 self.cbox.conds = self.conds[h]
-                wav = self.cbox.generate(("[whispering] " if whisper else "") + text)
+                line = ("[whispering] " if whisper else "") + text
+                wav = self.cbox.generate(line, temperature=temperature) if temperature else self.cbox.generate(line)
                 return np.asarray(wav.squeeze().detach().cpu().numpy(), dtype=np.float32), self.cbox.sr
             t = untag(text)
             if not t:
@@ -255,15 +307,15 @@ class Box:
         self.player, self.chime, self.q, self.busy = Player(), make_chime(), queue.Queue(), False
         threading.Thread(target=self.worker, daemon=True).start()
 
-    def say(self, voice, text, chime=False, whisper=False, casual=False):
+    def say(self, voice, text, chime=False, whisper=False, casual=False, opts=None):
         t = clean(text, self.cap)
         if t and voice:
-            self.q.put((voice, t, chime, whisper, casual, time.perf_counter()))
+            self.q.put((voice, t, chime, whisper, casual, opts or {}, time.perf_counter()))
         return self.q.qsize()
 
     def worker(self):
         while True:
-            voice, text, chime, whisper, casual, t_in = self.q.get()
+            voice, text, chime, whisper, casual, opts, t_in = self.q.get()
             self.busy = True
             self.player.skip.clear()
             parts, chunks = (casual_chunks(text) if casual else sentences(text)), queue.Queue(maxsize=2)
@@ -276,7 +328,7 @@ class Box:
                         if self.player.skip.is_set():
                             break
                         t0 = time.perf_counter()
-                        a, sr = self.eng.synth(voice, s, whisper)
+                        a, sr = self.eng.synth(voice, s, whisper, opts.get("temperature"))
                         rec["synth_ms"].append(round((time.perf_counter() - t0) * 1000))
                         chunks.put((a, sr))
                 except Exception as e:
@@ -294,6 +346,9 @@ class Box:
                     rec["first_audio_ms"] = round((time.perf_counter() - t_in) * 1000)
                     first = False
                 self.player.play(*c)
+                if opts.get("pause_ms"):
+                    import numpy as np
+                    self.player.play(np.zeros(int(c[1] * opts["pause_ms"] / 1000), np.float32), c[1])   # the extra pause after each sentence
             rec["skipped"] = self.player.skip.is_set()
             rec["done_ms"] = round((time.perf_counter() - t_in) * 1000)
             with open(self.log_path, "a", encoding="utf-8") as fh:
@@ -320,22 +375,23 @@ class Computer:
     def quiet_now(self):
         return in_window(datetime.datetime.now().strftime("%H:%M"), self.cfg.get("quiet"))
 
-    def announce(self, text, priority="normal", voice=None, casual=False):
-        text = clean(self.fmt(text), int(self.cfg.get("cap") or 300))
+    def announce(self, text, priority="normal", voice=None, casual=False, style=None):
+        style = style or {}
+        text = clean(style_text(self.fmt(text), style.get("mood"), style.get("intensity")), int(self.cfg.get("cap") or 300))
         if not text:
             return {"queued": 0, "why": "empty"}
         now, key = time.time(), text.lower()
         if priority != "high" and now - self.recent.get(key, 0) < float(self.cfg.get("cooldown_s") or 0):
             return {"queued": 0, "why": "said that a moment ago"}
         self.recent[key] = now
-        whisper = False
+        whisper = bool(style.get("whisper"))
         if self.quiet_now() and priority != "high":
             if self.cfg.get("quiet_mode") == "hold":
                 self.held += 1
                 return {"queued": 0, "held": True}
             whisper = True
         v = self.eng.pick(voice, self.voice) if voice else self.voice
-        return {"queued": self.box.say(v, text, chime=True, whisper=whisper, casual=casual), "voice": v, "whisper": whisper}
+        return {"queued": self.box.say(v, text, chime=True, whisper=whisper, casual=casual, opts=style_opts(style)), "voice": v, "whisper": whisper}
 
     def morning_loop(self):
         briefed = None
@@ -474,7 +530,7 @@ def serve(computer, port):
                 return
             if self.path == "/announce":
                 self.reply(200, computer.announce(str(body.get("text", "")), str(body.get("priority", "normal")), str(body.get("voice") or "") or None,
-                                                  body.get("pace") == "casual"))
+                                                  body.get("pace") == "casual", body))
             elif self.path == "/say":
                 v = computer.eng.pick(str(body.get("voice") or ""), computer.voice)
                 self.reply(200, {"queued": computer.box.say(v, str(body.get("text", "")), casual=body.get("pace") != "steady"), "voice": v})

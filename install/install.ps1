@@ -10,6 +10,7 @@ Options (after INSTALL.bat, e.g.  INSTALL.bat -Brain github):
   -ModelSource <folder>     take the model files from a folder instead of downloading them
   -NoPlugin                 leave Elite Observatory alone
   -NoStart                  do not start the ship's computer at the end
+  -NoHome                   leave %LOCALAPPDATA%\ZW-ShipsComputer alone (for test installs)
   -DryRun                   show the plan and the space it needs, change nothing
 Made by Rook and Claudia, 2026. MIT licence.
 #>
@@ -19,6 +20,7 @@ param(
   [string]$ModelSource = '',
   [switch]$NoPlugin,
   [switch]$NoStart,
+  [switch]$NoHome,
   [switch]$DryRun
 )
 $ErrorActionPreference = 'Stop'
@@ -156,7 +158,11 @@ if ($Brain -eq 'github' -and -not (Test-Path (Join-Path $home2 'github-token.dpa
 }
 
 # 7. Elite Observatory: the plugin, and where to find this folder
-Set-Content -LiteralPath (Join-Path $home2 'home.txt') -Value $Kit -Encoding UTF8
+if (-not $NoHome) {
+  Set-Content -LiteralPath (Join-Path $home2 'home.txt') -Value $Kit -Encoding UTF8
+  $co = Join-Path $home2 'callouts.json'
+  if (-not (Test-Path -LiteralPath $co)) { Copy-Item -LiteralPath (Join-Path $Kit 'observatory\callouts.example.json') -Destination $co; Say "A starter callouts file: $co" }
+}
 if (-not $NoPlugin) {
   $obs = 'C:\Program Files\Elite Observatory'
   if (-not (Test-Path -LiteralPath $obs)) {

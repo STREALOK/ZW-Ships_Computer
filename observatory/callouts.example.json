@@ -1,0 +1,15 @@
+[
+ {
+  "match": "Stratum Tectonicas",
+  "say": "{prefix} [gasp] Stratum Tectonicas! [laugh] That's the big money. Land, land, land!",
+  "mood": "surprised",
+  "intensity": 3,
+  "urgent": true
+ },
+ {
+  "match": "Earth-like",
+  "say": "{prefix} [happy] An Earth-like world. Somebody get the camera.",
+  "mood": "happy",
+  "intensity": 1
+ }
+]

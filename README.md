@@ -51,15 +51,30 @@ Options, typed after `INSTALL.bat` in a command window:
 | Expression tags (GPU voice) | write them in the text: `[laugh]`, `[chuckle]`, `[sigh]`, `[whispering]`, `[gasp]`, `[groan]`, `[clear throat]` and more |
 | Your name, quiet hours, the voice | `config\computer.json` (then STOP and START) |
 
-**In Observatory**, open the plugin's settings (Nicole, ship's computer). There you can set:
+**In Observatory**, open the plugin's settings (Nicole, ship's computer). Its groups:
 
-- the opening word ("Commander.");
-- the voice;
-- whether to read the details;
-- an "urgent" switch, which makes her speak even in quiet hours;
-- whether to start her with Observatory.
+- **Speaking:** the opening word ("Commander."), the voice, whether to read the details, "urgent" (speak even in
+  the computer's quiet hours), and whether to start her with Observatory. **Test** starts her if she isn't running,
+  or says a test line if she is.
+- **Whisper:** always, or during hours you set (23:00 to 08:00, say), or stay silent in those hours instead. Urgent
+  callouts still speak.
+- **Style:** a mood (happy, surprised, dramatic, narration, sarcastic, angry, fear) and its intensity: 0 none,
+  1 once, 2 before every sentence, 3 that and every sentence exclaimed. Also an extra pause after each sentence, a
+  casual pace (sentences made together), and variety (50 calm to 120 lively). Moods are Chatterbox tags, so they act
+  only on the GPU voice.
+- **Callouts:** a JSON file of your own lines for notices that matter. **Test a callout** fires a made-up Stratum
+  Tectonicas notice.
 
-The **Test** button starts her if she isn't running, or says a test line if she is.
+**Callouts.** The file is `%LOCALAPPDATA%\ZW-ShipsComputer\callouts.json`; the installer starts it from
+[`observatory/callouts.example.json`](observatory/callouts.example.json). Each entry has these fields:
+
+- `match` (required): words found in the notice's title or detail, any case. The first match wins.
+- `say`: your own line, with `{prefix}`, `{title}` and `{detail}` filled in.
+- `mood` and `intensity`, as in Style.
+- `urgent`: speak even in quiet or silent hours.
+- `voice` and `pause_ms`.
+
+The file is read again whenever it changes, and a broken file is skipped, never fatal.
 
 ## The brain: three choices
 

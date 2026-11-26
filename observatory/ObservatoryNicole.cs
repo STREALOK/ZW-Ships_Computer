@@ -4,8 +4,10 @@
 // the plugin starts the ship's computer with Observatory, and the computer stops itself when Observatory closes.
 // Everything stays on 127.0.0.1; if the computer is not running, a notice is dropped quietly.
 // Made by Rook and Claudia, 2026. MIT licence.
-// v0.3.0: starts and stops the ship's computer with Observatory. v0.2.0: settings page, Test button.
+// v0.4.0: whisper always or in set hours (or silent then), mood and intensity, extra pause, pace, variety, callouts file,
+//         Test a callout. v0.3.0: starts and stops the ship's computer with Observatory. v0.2.0: settings page, Test button.
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
@@ -19,6 +21,7 @@ namespace ObservatoryNicole
 {
     public class NicoleSettings
     {
+        [SettingNewGroup("Speaking")]
         [SettingDisplayName("Speak box address")]
         public string Endpoint { get; set; } = "http://127.0.0.1:8765/announce";
 
@@ -31,7 +34,7 @@ namespace ObservatoryNicole
         [SettingDisplayName("Read the details aloud")]
         public bool SpeakDetail { get; set; } = true;
 
-        [SettingDisplayName("Urgent: speak even in quiet hours")]
+        [SettingDisplayName("Urgent: speak even in the speak box's quiet hours")]
         public bool Urgent { get; set; } = false;
 
         [SettingDisplayName("Start the ship's computer with Observatory")]
@@ -40,19 +43,82 @@ namespace ObservatoryNicole
         [SettingDisplayName("Test")]
         [System.Text.Json.Serialization.JsonIgnore]
         public Action Test { get; internal set; }
+
+        [SettingNewGroup("Whisper")]
+        [SettingDisplayName("Always whisper")]
+        public bool WhisperAlways { get; set; } = false;
+
+        [SettingDisplayName("Whisper during set hours")]
+        public bool WhisperHours { get; set; } = false;
+
+        [SettingDisplayName("From (HH:MM)")]
+        public string WhisperFrom { get; set; } = "23:00";
+
+        [SettingDisplayName("Until (HH:MM)")]
+        public string WhisperUntil { get; set; } = "08:00";
+
+        [SettingDisplayName("Silent instead of whispering in those hours (urgent callouts still speak)")]
+        public bool SilentInHours { get; set; } = false;
+
+        [SettingNewGroup("Style")]
+        [SettingDisplayName("Mood: happy, surprised, dramatic, narration, sarcastic, angry, fear (empty: none)")]
+        public string Mood { get; set; } = "";
+
+        [SettingDisplayName("Mood intensity: 0 none, 1 once, 2 every sentence, 3 every sentence and exclaimed")]
+        [SettingNumericBounds(0, 3, 1)]
+        [SettingNumericUseSlider]
+        public int Intensity { get; set; } = 0;
+
+        [SettingDisplayName("Extra pause after each sentence (ms)")]
+        [SettingNumericBounds(0, 2000, 50)]
+        [SettingNumericUseSlider]
+        public int PauseMs { get; set; } = 0;
+
+        [SettingDisplayName("Casual pace (sentences made together, shorter pauses)")]
+        public bool Casual { get; set; } = false;
+
+        [SettingDisplayName("Variety: 50 calm to 120 lively (80 is her normal)")]
+        [SettingNumericBounds(50, 120, 5)]
+        [SettingNumericUseSlider]
+        public int Variety { get; set; } = 80;
+
+        [SettingNewGroup("Callouts")]
+        [SettingDisplayName("Callouts file (JSON list: match, say, mood, intensity, urgent, voice, pause_ms)")]
+        public string CalloutsFile { get; set; } = @"%LOCALAPPDATA%\ZW-ShipsComputer\callouts.json";
+
+        [SettingDisplayName("Test a callout (a made-up Stratum Tectonicas notice)")]
+        [System.Text.Json.Serialization.JsonIgnore]
+        public Action TestCallout { get; internal set; }
+    }
+
+    public class Callout
+    {
+        public string Match { get; set; }
+        public string Say { get; set; }
+        public string Mood { get; set; }
+        public int? Intensity { get; set; }
+        public bool? Urgent { get; set; }
+        public string Voice { get; set; }
+        public int? Pause_ms { get; set; }
     }
 
     public class NicoleNotifier : IObservatoryNotifier
     {
         static readonly HttpClient Http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+        static readonly JsonSerializerOptions JsonIn = new JsonSerializerOptions
+        { PropertyNameCaseInsensitive = true, ReadCommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true };
         NicoleSettings settings = new NicoleSettings();
+        List<Callout> callouts = new List<Callout>();
+        string calloutsPath = "";
+        DateTime calloutsStamp = DateTime.MinValue;
 
         public NicoleNotifier()
         {
             settings.Test = () =>
             {
-                if (!StartKit()) Speak("Commander. [chuckle] Nicole here. Observatory link is green.", true);
+                if (!StartKit()) Speak("Commander. [chuckle] Nicole here. Observatory link is green.", true, null);
             };
+            settings.TestCallout = () => Handle("Stratum Tectonicas", "Possible biological signal on this planet");
         }
 
         public AboutInfo AboutInfo => new AboutInfo
@@ -64,7 +130,7 @@ namespace ObservatoryNicole
         };
         public string Name => "Nicole (ship's computer)";
         public string ShortName => "Nicole";
-        public string Version => "0.3.0";
+        public string Version => "0.4.0";
         public PluginUI PluginUI => new PluginUI(PluginUI.UIType.None, null);
         public object Settings
         {
@@ -74,6 +140,7 @@ namespace ObservatoryNicole
                 if (value is NicoleSettings s)
                 {
                     s.Test = settings.Test;
+                    s.TestCallout = settings.TestCallout;
                     settings = s;
                 }
             }
@@ -118,23 +185,74 @@ namespace ObservatoryNicole
             catch { return false; }
         }
 
-        public void OnNotificationEvent(NotificationArgs args)
-        {
-            string title = args?.Title ?? "";
-            string detail = settings.SpeakDetail ? (args?.Detail ?? "") : "";
-            string text = string.IsNullOrWhiteSpace(detail) ? title : title + ". " + detail;
-            if (!string.IsNullOrWhiteSpace(text)) Speak((settings.Prefix ?? "").Trim() + " " + text, settings.Urgent);
-        }
+        public void OnNotificationEvent(NotificationArgs args) => Handle(args?.Title ?? "", args?.Detail ?? "");
         public void UpdateNotification(NotificationArgs args) { }
         public void CancelNotification(Guid guid) { }
 
-        void Speak(string text, bool urgent)
+        void Handle(string title, string detail)
+        {
+            Callout rule = MatchCallout(title + " " + detail);
+            string prefix = (settings.Prefix ?? "").Trim();
+            string text;
+            if (rule != null && !string.IsNullOrWhiteSpace(rule.Say))
+                text = rule.Say.Replace("{prefix}", prefix).Replace("{title}", title).Replace("{detail}", detail);
+            else
+            {
+                string d = settings.SpeakDetail ? detail : "";
+                text = prefix + " " + (string.IsNullOrWhiteSpace(d) ? title : title + ". " + d);
+            }
+            if (!string.IsNullOrWhiteSpace(text)) Speak(text, settings.Urgent || (rule?.Urgent ?? false), rule);
+        }
+
+        // The callouts file is read again whenever it changes on disk; a broken file is skipped, never fatal.
+        Callout MatchCallout(string haystack)
         {
             try
             {
-                string body = JsonSerializer.Serialize(new { text = text.Trim(), priority = urgent ? "high" : "normal", voice = settings.Voice });
+                string path = Environment.ExpandEnvironmentVariables(settings.CalloutsFile ?? "");
+                if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return null;
+                DateTime stamp = File.GetLastWriteTimeUtc(path);
+                if (path != calloutsPath || stamp != calloutsStamp)
+                {
+                    callouts = JsonSerializer.Deserialize<List<Callout>>(File.ReadAllText(path), JsonIn) ?? new List<Callout>();
+                    calloutsPath = path;
+                    calloutsStamp = stamp;
+                }
+                foreach (var c in callouts)
+                    if (!string.IsNullOrWhiteSpace(c?.Match) && haystack.IndexOf(c.Match, StringComparison.OrdinalIgnoreCase) >= 0) return c;
+            }
+            catch { }
+            return null;
+        }
+
+        static bool InWindow(DateTime now, string from, string until)
+        {
+            if (!TimeSpan.TryParse(from, out var a) || !TimeSpan.TryParse(until, out var b)) return false;
+            var t = now.TimeOfDay;
+            return a <= b ? (t >= a && t < b) : (t >= a || t < b);
+        }
+
+        void Speak(string text, bool urgent, Callout rule)
+        {
+            try
+            {
+                bool inHours = settings.WhisperHours && InWindow(DateTime.Now, settings.WhisperFrom, settings.WhisperUntil);
+                if (inHours && settings.SilentInHours && !urgent) return;
+                var body = new Dictionary<string, object>
+                {
+                    ["text"] = text.Trim(),
+                    // in its own whisper hours the plugin speaks past the speak box's quiet-hours hold, softly
+                    ["priority"] = (urgent || inHours) ? "high" : "normal",
+                    ["voice"] = string.IsNullOrWhiteSpace(rule?.Voice) ? settings.Voice : rule.Voice,
+                    ["whisper"] = settings.WhisperAlways || inHours,
+                    ["mood"] = string.IsNullOrWhiteSpace(rule?.Mood) ? (settings.Mood ?? "") : rule.Mood,
+                    ["intensity"] = rule?.Intensity ?? settings.Intensity,
+                    ["pause_ms"] = rule?.Pause_ms ?? settings.PauseMs,
+                    ["pace"] = settings.Casual ? "casual" : "steady",
+                    ["temperature"] = settings.Variety / 100.0,
+                };
                 // the content type rides on the content object, never on the request headers
-                _ = Http.PostAsync(settings.Endpoint, new StringContent(body, Encoding.UTF8, "application/json"));
+                _ = Http.PostAsync(settings.Endpoint, new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json"));
             }
             catch { }
         }

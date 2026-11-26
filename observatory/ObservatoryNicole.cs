@@ -5,6 +5,7 @@
 // the plugin starts the ship's computer with Observatory, and the computer stops itself when Observatory closes.
 // If the ship's computer can't be reached, the line is spoken by Windows' own voice instead (a setting, on by default).
 // Everything stays on 127.0.0.1. Made by Rook and Claudia, 2026. MIT licence.
+// v0.5.2: the speak box's plain verdict on the Nicole tab, and a Copy diagnostic report button.
 // v0.5.1: a test button pressed again within 3 s is ignored (and shown); Windows' voice speaks one line at a time.
 // v0.5.0: dropdowns and short labels in the settings; the Nicole tab (status, callouts, activity, buttons); every send
 //         followed to "spoken" or to where it stopped; the contingency (start the kit, else Windows' voice); the
@@ -213,7 +214,7 @@ namespace ObservatoryNicole
         };
         public string Name => "Nicole (ship's computer)";
         public string ShortName => "Nicole";
-        public string Version => "0.5.1";
+        public string Version => "0.5.2";
         public PluginUI PluginUI => ui ??= new PluginUI(PluginUI.UIType.Panel, new StatusPanel());
         public object Settings
         {
@@ -303,6 +304,31 @@ namespace ObservatoryNicole
             try { Process.Start(new ProcessStartInfo("notepad.exe", "\"" + p + "\"") { UseShellExecute = false }); }
             catch (Exception e) { NicoleState.Add("Open notice log", "").Set("could not open it: " + e.Message); }
         }
+        /// <summary>One block to copy and hand back: the speak box's report plus the plugin's own part (no notice text
+        /// beyond titles of the last activities).</summary>
+        public void CopyReport()
+        {
+            var sb = new StringBuilder();
+            string box = null;
+            try { box = Task.Run(() => Net.Http.GetStringAsync(Net.Url(settings.Endpoint, "/diag/report"))).Result; } catch { }
+            sb.AppendLine(box ?? "speak box report: not available (the ship's computer is not answering, or it is an older version)");
+            sb.AppendLine("--- Observatory plugin");
+            sb.AppendLine($"plugin {Version} | Observatory process {Environment.ProcessId} | {Environment.OSVersion}");
+            sb.AppendLine($"ship's computer: {NicoleState.BoxText} | {NicoleState.BoxPlain}");
+            sb.AppendLine("callouts: " + NicoleState.CalloutsText);
+            sb.AppendLine($"settings: voice {settings.VoiceChoice} ({Choices.VoiceId(settings)}) | whisper {settings.WhisperChoice} {settings.FromChoice}-{settings.UntilChoice} | mood {settings.MoodChoice} {settings.StrengthChoice} | pause {settings.PauseChoice} | variety {settings.VarietyChoice} | casual {settings.Casual} | alarm {settings.AlarmChoice} | notice log {settings.NoticeLog} | Windows fallback {settings.WindowsFallback} | address {settings.Endpoint} | kit installed {KitInstalled()}");
+            sb.AppendLine("activity (newest first):");
+            foreach (var a in NicoleState.Snapshot().Take(20)) sb.AppendLine($"  {a.Time:HH:mm:ss} | {a.What} | {a.Rule} | {a.Stage}");
+            sb.AppendLine("(end of plugin part)");
+            var row = NicoleState.Add("Copy diagnostic report", "");
+            try
+            {
+                System.Windows.Forms.Clipboard.SetText(sb.ToString());
+                row.Set($"copied ({sb.ToString().Split('\n').Length} lines): paste it to whoever helps you");
+            }
+            catch (Exception e) { row.Set("could not copy: " + Short(e.Message)); }
+        }
+
         public void OpenGuide()
         {
             try { Process.Start(new ProcessStartInfo("https://github.com/STREALOK/ZW-Ships_Computer#readme") { UseShellExecute = true }); }

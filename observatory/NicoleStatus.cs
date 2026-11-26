@@ -39,6 +39,7 @@ namespace ObservatoryNicole
         public static string BoxText = "not checked yet";
         public static DateTime? LastAnswer;
         public static string CalloutsText = "not read yet";
+        public static string BoxPlain = "";
         public static NicoleNotifier Notifier;
         public static event Action Changed;
 
@@ -96,6 +97,11 @@ namespace ObservatoryNicole
                 if (j.TryGetProperty("queue", out var q)) bits.Add("queue " + q);
                 if (j.TryGetProperty("busy", out var b) && b.ValueKind == JsonValueKind.True) bits.Add("speaking now");
                 BoxText = "connected" + (bits.Count > 0 ? " · " + string.Join(" · ", bits) : "");
+                // the box's own verdict in plain words (ready, slow, stuck) and the minimum it measured; an older box has none
+                var d = await Net.GetJsonAsync(HealthUrl.Replace("/health", "/diag"), 2000);
+                BoxPlain = d.HasValue && d.Value.TryGetProperty("plain", out var p) ? p.GetString()
+                    + (d.Value.TryGetProperty("minimum", out var m) && m.ValueKind == JsonValueKind.String && m.GetString().Length > 0 ? " (" + m.GetString() + ")" : "")
+                    : "";
             }
             Touch();
             return BoxUp;
@@ -139,6 +145,7 @@ namespace ObservatoryNicole
     public class StatusPanel : Panel
     {
         readonly Label conn = new Label { AutoSize = true, Padding = new Padding(4, 8, 4, 2) };
+        readonly Label boxPlain = new Label { AutoSize = true, Padding = new Padding(4, 0, 4, 2) };
         readonly Label callouts = new Label { AutoSize = true, Padding = new Padding(4, 2, 4, 6) };
         readonly ListView list = new ListView
         {
@@ -159,19 +166,22 @@ namespace ObservatoryNicole
             buttons.Controls.Add(MakeButton("Open callouts file", () => NicoleState.Notifier?.OpenCallouts()));
             buttons.Controls.Add(MakeButton("Open notice log", () => NicoleState.Notifier?.OpenNoticeLog()));
             buttons.Controls.Add(MakeButton("How to use", () => NicoleState.Notifier?.OpenGuide()));
+            buttons.Controls.Add(MakeButton("Copy diagnostic report", () => NicoleState.Notifier?.CopyReport()));
             list.Columns.Add("Time", 80);
             list.Columns.Add("What", 260);
             list.Columns.Add("Rule", 70);
             list.Columns.Add("How far it got", 520);
-            var table = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4 };
+            var table = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5 };
+            table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             table.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             table.Controls.Add(conn, 0, 0);
-            table.Controls.Add(callouts, 0, 1);
-            table.Controls.Add(buttons, 0, 2);
-            table.Controls.Add(list, 0, 3);
+            table.Controls.Add(boxPlain, 0, 1);
+            table.Controls.Add(callouts, 0, 2);
+            table.Controls.Add(buttons, 0, 3);
+            table.Controls.Add(list, 0, 4);
             Controls.Add(table);
             NicoleState.Changed += Redraw;
             HandleCreated += (s, e) => Redraw();
@@ -195,6 +205,7 @@ namespace ObservatoryNicole
                     pending = 0;
                     conn.Text = (NicoleState.BoxUp ? "● Ship's computer: " : "○ Ship's computer: ") + NicoleState.BoxText;
                     conn.ForeColor = NicoleState.BoxUp ? Color.LimeGreen : Color.OrangeRed;
+                    boxPlain.Text = NicoleState.BoxPlain;
                     callouts.Text = "Callouts: " + NicoleState.CalloutsText;
                     list.BeginUpdate();
                     list.Items.Clear();

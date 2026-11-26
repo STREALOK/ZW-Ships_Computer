@@ -1,0 +1,12 @@
+# made by the installer, never committed
+runtime/
+models/
+logs/
+config/install.json
+*.part
+# edit history and edit receipts kept beside files on the maker's PC
+history/
+atomic-edits.jsonl
+__pycache__/
+observatory/bin/
+observatory/obj/

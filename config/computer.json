@@ -1,0 +1,12 @@
+{
+ "_help": "The ship's computer's settings. Edit, save, then restart it (STOP.bat, then START.bat). Quiet hours: a pair such as [\"23:00\", \"08:00\"], or null for none; quiet_mode hold (notices wait, counted for the morning) or whisper. Urgent notices always speak.",
+ "captain": "Commander",
+ "voice": "c:nicole",
+ "fallback_voice": "k:af_nicole",
+ "cooldown_s": 120,
+ "quiet": null,
+ "quiet_mode": "hold",
+ "morning_brief": "08:00",
+ "greet_on_start": true,
+ "cap": 300
+}

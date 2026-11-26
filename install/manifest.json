@@ -1,0 +1,159 @@
+{
+ "_help": "Every file the installer fetches: its place in this folder, what needs it (voices: always; gpu: the Chatterbox voices; brain: the local chat brain; brain-gpu or brain-cpu: the llama.cpp build), its size and sha256. The installer tries this repo's release first (models-v1), then the maker's own address; a file whose sha256 does not match is refused.",
+ "release": "https://github.com/STREALOK/ZW-Ships_Computer/releases/download/models-v1/",
+ "python": "3.12",
+ "torch": {
+  "index": "https://download.pytorch.org/whl/cu128",
+  "packages": [
+   "torch==2.11.0+cu128",
+   "torchaudio==2.11.0+cu128"
+  ]
+ },
+ "chatterbox": "chatterbox-tts==0.1.7",
+ "uv": {
+  "name": "uv-x86_64-pc-windows-msvc.zip",
+  "version": "0.13.10",
+  "to": "runtime/downloads/uv-x86_64-pc-windows-msvc.zip",
+  "unzip": "runtime/uv",
+  "bytes": 15641577,
+  "sha256": "297b3881fe1adfb922becc2c1613202abb41dc83ea5ff43d472aa087ca1f8683",
+  "upstream": "https://github.com/astral-sh/uv/releases/download/0.13.10/uv-x86_64-pc-windows-msvc.zip",
+  "mirror": false
+ },
+ "files": [
+  {
+   "name": "kokoro-v1.0.onnx",
+   "to": "models/kokoro/kokoro-v1.0.onnx",
+   "for": "voices",
+   "bytes": 325532387,
+   "sha256": "7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5",
+   "upstream": "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx"
+  },
+  {
+   "name": "voices-v1.0.bin",
+   "to": "models/kokoro/voices-v1.0.bin",
+   "for": "voices",
+   "bytes": 28214398,
+   "sha256": "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d",
+   "upstream": "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin"
+  },
+  {
+   "name": "added_tokens.json",
+   "to": "models/chatterbox-turbo/added_tokens.json",
+   "for": "gpu",
+   "bytes": 418,
+   "sha256": "72e4ab6acb0d9309ac3df4b526ae5fd80a2da5bc5ab7bb02d85096a374f69193",
+   "upstream": "https://huggingface.co/ResembleAI/chatterbox-turbo/resolve/749d1c1a46eb10492095d68fbcf55691ccf137cd/added_tokens.json"
+  },
+  {
+   "name": "conds.pt",
+   "to": "models/chatterbox-turbo/conds.pt",
+   "for": "gpu",
+   "bytes": 169454,
+   "sha256": "b1852099306fd6a7814eb9d0bd10186caba7249596cc23868f78a0eefbfa5033",
+   "upstream": "https://huggingface.co/ResembleAI/chatterbox-turbo/resolve/749d1c1a46eb10492095d68fbcf55691ccf137cd/conds.pt"
+  },
+  {
+   "name": "merges.txt",
+   "to": "models/chatterbox-turbo/merges.txt",
+   "for": "gpu",
+   "bytes": 456318,
+   "sha256": "1ce1664773c50f3e0cc8842619a93edc4624525b728b188a9e0be33b7726adc5",
+   "upstream": "https://huggingface.co/ResembleAI/chatterbox-turbo/resolve/749d1c1a46eb10492095d68fbcf55691ccf137cd/merges.txt"
+  },
+  {
+   "name": "s3gen_meanflow.safetensors",
+   "to": "models/chatterbox-turbo/s3gen_meanflow.safetensors",
+   "for": "gpu",
+   "bytes": 1064875036,
+   "sha256": "d65cb687a2ed581ee6cc297e919ffefa63386944f42364ae13b78a594945514f",
+   "upstream": "https://huggingface.co/ResembleAI/chatterbox-turbo/resolve/749d1c1a46eb10492095d68fbcf55691ccf137cd/s3gen_meanflow.safetensors"
+  },
+  {
+   "name": "special_tokens_map.json",
+   "to": "models/chatterbox-turbo/special_tokens_map.json",
+   "for": "gpu",
+   "bytes": 470,
+   "sha256": "92ba8063bf40aa163eadebbfe0de07c2aebe44cf0d4a9e8726580b0781fd2640",
+   "upstream": "https://huggingface.co/ResembleAI/chatterbox-turbo/resolve/749d1c1a46eb10492095d68fbcf55691ccf137cd/special_tokens_map.json"
+  },
+  {
+   "name": "t3_turbo_v1.safetensors",
+   "to": "models/chatterbox-turbo/t3_turbo_v1.safetensors",
+   "for": "gpu",
+   "bytes": 1915480052,
+   "sha256": "fcf1f8c1d651bb7e3acd69ee5be269b4ac10c02980b7708213d598bc9f7cdf87",
+   "upstream": "https://huggingface.co/ResembleAI/chatterbox-turbo/resolve/749d1c1a46eb10492095d68fbcf55691ccf137cd/t3_turbo_v1.safetensors"
+  },
+  {
+   "name": "t3_turbo_v1.yaml",
+   "to": "models/chatterbox-turbo/t3_turbo_v1.yaml",
+   "for": "gpu",
+   "bytes": 8457,
+   "sha256": "57623237f5072148a138a47fd93da1241bc5069fd0df7f1850c00053391c50de",
+   "upstream": "https://huggingface.co/ResembleAI/chatterbox-turbo/resolve/749d1c1a46eb10492095d68fbcf55691ccf137cd/t3_turbo_v1.yaml"
+  },
+  {
+   "name": "tokenizer_config.json",
+   "to": "models/chatterbox-turbo/tokenizer_config.json",
+   "for": "gpu",
+   "bytes": 3878,
+   "sha256": "bca16a2ac1ddbd78b8d6228f0031884cc74b6ea54b967d6f6d2ebae9ccde23e6",
+   "upstream": "https://huggingface.co/ResembleAI/chatterbox-turbo/resolve/749d1c1a46eb10492095d68fbcf55691ccf137cd/tokenizer_config.json"
+  },
+  {
+   "name": "ve.safetensors",
+   "to": "models/chatterbox-turbo/ve.safetensors",
+   "for": "gpu",
+   "bytes": 5695784,
+   "sha256": "f0921cab452fa278bc25cd23ffd59d36f816d7dc5181dd1bef9751a7fb61f63c",
+   "upstream": "https://huggingface.co/ResembleAI/chatterbox-turbo/resolve/749d1c1a46eb10492095d68fbcf55691ccf137cd/ve.safetensors"
+  },
+  {
+   "name": "vocab.json",
+   "to": "models/chatterbox-turbo/vocab.json",
+   "for": "gpu",
+   "bytes": 999186,
+   "sha256": "f6bd25a65e4e63ca31360e9fb11c7e4f9a391a78385d640acd814092dd6eee4f",
+   "upstream": "https://huggingface.co/ResembleAI/chatterbox-turbo/resolve/749d1c1a46eb10492095d68fbcf55691ccf137cd/vocab.json"
+  },
+  {
+   "name": "Dolphin3.0-Llama3.2-3B-Q4_K_M.gguf",
+   "to": "models/brain/Dolphin3.0-Llama3.2-3B-Q4_K_M.gguf",
+   "for": "brain",
+   "bytes": 2019382400,
+   "sha256": "5d6d02eeefa1ab5dbf23f97afdf5c2c95ad3d946dc3b6e9ab72e6c1637d54177",
+   "upstream": "https://huggingface.co/bartowski/Dolphin3.0-Llama3.2-3B-GGUF/resolve/main/Dolphin3.0-Llama3.2-3B-Q4_K_M.gguf"
+  },
+  {
+   "name": "llama-b12600-bin-win-cuda-12.4-x64.zip",
+   "to": "runtime/downloads/llama-b12600-bin-win-cuda-12.4-x64.zip",
+   "for": "brain-gpu",
+   "unzip": "runtime/llama",
+   "bytes": 357942901,
+   "sha256": "6a8e0d292d387195087b3810f3675cf612fb86542378adccbafec808dd3511a7",
+   "upstream": "https://github.com/ggml-org/llama.cpp/releases/download/b12600/llama-b12600-bin-win-cuda-12.4-x64.zip",
+   "mirror": false
+  },
+  {
+   "name": "cudart-llama-bin-win-cuda-12.4-x64.zip",
+   "to": "runtime/downloads/cudart-llama-bin-win-cuda-12.4-x64.zip",
+   "for": "brain-gpu",
+   "unzip": "runtime/llama",
+   "bytes": 391443627,
+   "sha256": "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6",
+   "upstream": "https://github.com/ggml-org/llama.cpp/releases/download/b12600/cudart-llama-bin-win-cuda-12.4-x64.zip",
+   "mirror": false
+  },
+  {
+   "name": "llama-b12600-bin-win-cpu-x64.zip",
+   "to": "runtime/downloads/llama-b12600-bin-win-cpu-x64.zip",
+   "for": "brain-cpu",
+   "unzip": "runtime/llama",
+   "bytes": 25012254,
+   "sha256": "a31a14f1630408422228d02ff2a3fc41c06a6b3b3849d8d2782c37f0f6e30951",
+   "upstream": "https://github.com/ggml-org/llama.cpp/releases/download/b12600/llama-b12600-bin-win-cpu-x64.zip",
+   "mirror": false
+  }
+ ]
+}

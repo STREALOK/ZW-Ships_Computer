@@ -1,0 +1,8 @@
+# the Kokoro voices on the CPU (no NVIDIA GPU needed), versions as tested
+espeakng-loader==0.2.4
+kokoro-onnx==0.6.1
+numpy==2.5.5
+onnxruntime==1.32.0
+phonemizer==3.6.0
+sounddevice==0.5.6
+soundfile==0.14.0

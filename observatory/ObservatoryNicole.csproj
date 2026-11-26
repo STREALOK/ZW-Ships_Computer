@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- ObservatoryNicole: Nicole, the ZW Ship's Computer, as an Elite Observatory notifier plugin. Builds against
+       ObservatoryFramework.dll from an Elite Observatory install, never copied into the output (Private false).
+       Build: dotnet build -c Release, then zip ObservatoryNicole.dll and ObservatoryNicole.deps.json into
+       ObservatoryNicole.eop (tools\build_plugin.ps1 does both). Made by Rook and Claudia, 2026. MIT licence. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AssemblyName>ObservatoryNicole</AssemblyName>
+    <RootNamespace>ObservatoryNicole</RootNamespace>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <Version>0.3.0</Version>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="history\**" />
+  </ItemGroup>
+  <ItemGroup>
+    <Reference Include="ObservatoryFramework">
+      <HintPath>C:\Program Files\Elite Observatory\ObservatoryFramework.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

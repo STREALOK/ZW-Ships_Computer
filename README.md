@@ -1,0 +1,110 @@
+# ZW Ship's Computer
+
+A ship's computer for your PC: Nicole, a warm, slightly cheeky voice that reads your
+[Elite Observatory](https://github.com/Xjph/ObservatoryCore) notifications aloud, chats with you through a small
+local brain, and speaks any line a script sends her. Everything runs on your own PC.
+
+**Built with Llama.** The chat brain is Dolphin 3.0 on Meta's Llama 3.2 (see [NOTICE.md](NOTICE.md)).
+
+## What you need
+
+- Windows 10 or 11, 64-bit, and an internet connection for the install.
+- **For Nicole's full voice:** an NVIDIA graphics card, RTX 20-series or newer, with 6 GB or more. Her voice is acted
+  by Chatterbox Turbo, so it laughs, sighs and whispers on cue.
+- **Without that card**, the installer picks Kokoro's Nicole, which runs on the CPU. It's the same voice family,
+  clear but without the acting.
+- **Free disk space:** about 17 GB during a GPU install (about 11 GB stays), or about 5 GB for the CPU version.
+- [Elite Observatory](https://github.com/Xjph/ObservatoryCore) Core 1.5 or newer, if you want the in-game notices
+  spoken. It is optional.
+
+## Install: two clicks
+
+1. Download this repository (green **Code** button, **Download ZIP**) and extract it to a plain folder, such as
+   `C:\ShipsComputer`.
+2. Double-click **`INSTALL.bat`**. If Windows says "Windows protected your PC", click **More info**, then
+   **Run anyway**: the .bat files are plain text you can read first. Windows asks once for admin rights, to copy the
+   Observatory plugin into `Program Files`.
+
+The installer:
+
+- puts Python, the packages and the models inside this folder, checking every download against its sha256;
+- copies the plugin into Elite Observatory;
+- starts Nicole, who greets you.
+
+From then on, **Observatory starts her and stops her by itself**: restart Observatory once to load the plugin.
+
+Options, typed after `INSTALL.bat` in a command window:
+
+- `-Brain github`: use GitHub Models instead of the local brain.
+- `-Brain none`: no chat, only the voice.
+- `-Mode cpu`: the CPU voice, even if you have a GPU.
+- `-NoPlugin`: leave Observatory alone.
+- `-DryRun`: show the plan and change nothing.
+
+## Using her
+
+| What | How |
+|---|---|
+| Her page: type a line for her to say, or chat with her | open http://127.0.0.1:8765/ |
+| Start or stop her without Observatory | `START.bat`, `STOP.bat` |
+| Make her say something from a script | `runtime\venv\Scripts\python.exe app\say.py "Docking complete."` (add `--high` to speak even in quiet hours, `--casual` for chatty pacing) |
+| Expression tags (GPU voice) | write them in the text: `[laugh]`, `[chuckle]`, `[sigh]`, `[whispering]`, `[gasp]`, `[groan]`, `[clear throat]` and more |
+| Your name, quiet hours, the voice | `config\computer.json` (then STOP and START) |
+
+**In Observatory**, open the plugin's settings (Nicole, ship's computer). There you can set:
+
+- the opening word ("Commander.");
+- the voice;
+- whether to read the details;
+- an "urgent" switch, which makes her speak even in quiet hours;
+- whether to start her with Observatory.
+
+The **Test** button starts her if she isn't running, or says a test line if she is.
+
+## The brain: three choices
+
+- **Local** (default): Dolphin 3.0 Llama 3.2 3B runs in `llama-server` on your PC, on the GPU when there's room,
+  otherwise on the CPU (about 11 words a second there). It's private and open on topic, and quick. Be warned, though:
+  it's a small model. It's playful but unreliable on facts and logic, and it will confidently make things up. Enjoy it
+  as a character; don't use it as an encyclopedia.
+- **GitHub Models:** run `SET-GITHUB-TOKEN.bat` and paste a GitHub fine-grained token with the **Models: read**
+  permission.
+  - It's free, but with daily limits, and GitHub filters the content.
+  - Your chat messages go to GitHub; nothing else does.
+  - The token is stored for your Windows user only, with Windows DPAPI.
+  - `USE-LOCAL-BRAIN.bat` switches back.
+- **None:** `-Brain none` at install. Nicole still speaks every notice.
+
+## Privacy
+
+She listens on `127.0.0.1` only, refuses requests from web pages on other sites, and her logs keep timings and
+lengths, never what was said. Nothing leaves your PC except:
+
+- the downloads at install time;
+- your chat messages, if you choose the GitHub brain.
+
+## Moved the folder?
+
+Run `INSTALL.bat` again. It re-points Python to the new place and tells the plugin where the folder is now. Files
+already in place are checked and kept, not downloaded again.
+
+## Uninstall
+
+1. Run `STOP.bat`.
+2. Delete this folder.
+3. Delete `ObservatoryNicole.eop` from Elite Observatory's `plugins` folder.
+4. Delete `%LOCALAPPDATA%\ZW-ShipsComputer`.
+
+## For Observatory's makers and plugin authors
+
+The plugin is a plain `IObservatoryNotifier`, in [`observatory/ObservatoryNicole.cs`](observatory/ObservatoryNicole.cs).
+Build it with `tools\build_plugin.ps1` (it needs the .NET 8 SDK). It's MIT: take it, change it, ship it. The speak box
+API is three JSON posts: `/announce`, `/say` and `/chat`, described at the top of
+[`app/ships_computer.py`](app/ships_computer.py).
+
+## Licences
+
+This repository's own code is MIT ([LICENSE](LICENSE)). The models and tools it fetches keep their own licences; see
+[NOTICE.md](NOTICE.md) and `licenses\`. Every Chatterbox clip carries Resemble AI's Perth watermark.
+
+Made by Rook and Claudia, 2026.

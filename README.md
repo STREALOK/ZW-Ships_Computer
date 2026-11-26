@@ -51,21 +51,35 @@ Options, typed after `INSTALL.bat` in a command window:
 | Expression tags (GPU voice) | write them in the text: `[laugh]`, `[chuckle]`, `[sigh]`, `[whispering]`, `[gasp]`, `[groan]`, `[clear throat]` and more |
 | Your name, quiet hours, the voice | `config\computer.json` (then STOP and START) |
 
-**In Observatory**, open the plugin's settings (Nicole, ship's computer). Its groups:
+**In Observatory** the plugin has two places.
 
-- **Speaking:** the opening word ("Commander."), the voice, whether to read the details, "urgent" (speak even in
-  the computer's quiet hours), and whether to start her with Observatory. **Test** starts her if she isn't running,
-  or says a test line if she is.
-- **Whisper:** always, or during hours you set (23:00 to 08:00, say), or stay silent in those hours instead. Urgent
+**Its settings** (the settings button on the "Nicole (ship's computer)" row in Observatory's plugin list), all
+dropdowns and ticks:
+
+- **Speaking:** the voice (the list comes from the ship's computer itself), the opening word ("Commander."), whether
+  to read the details, whether to start her with Observatory, and **Test**.
+- **Whisper:** never, always, during set hours, or silent during set hours (From and Until, in half hours). Urgent
   callouts still speak.
-- **Style:** a mood (happy, surprised, dramatic, narration, sarcastic, angry, fear) and its intensity: 0 none,
-  1 once, 2 before every sentence, 3 that and every sentence exclaimed. Also an extra pause after each sentence, a
-  casual pace (sentences made together), and variety (50 calm to 120 lively). Moods are Chatterbox tags, so they act
-  only on the GPU voice.
-- **Callouts:** a JSON file of your own lines for notices that matter. **Test a possible find** and **Test a confirmed
-  find** fire made-up Stratum Tectonicas notices. **Keep a notice log** writes every notice she hears to
-  `%LOCALAPPDATA%\ZW-ShipsComputer\notices.jsonl`: time, title, detail, and which rule fit. That's the real
-  wording, for writing your own rules. It rolls over at 1 MB.
+- **Style:** a mood (happy, surprised, dramatic, narration, sarcastic, angry, fear) and its strength (off, once,
+  every sentence, every sentence exclaimed), a pause after sentences, variety (calm, normal, lively), and a casual
+  pace. Moods are Chatterbox tags, so they act only on the GPU voice.
+- **Callouts:** the alarm sound for callouts with `"alarm": true`, the notice log, and **Windows' voice when she can't
+  be reached**, on by default: the line is then spoken by Windows instead of nobody.
+- **Advanced:** the speak box address, the callouts file's path, and "urgent" (speak even in quiet hours).
+
+**Its tab, "Nicole"**, in Observatory's main window:
+
+- a light that says whether the ship's computer is connected, checked every 10 seconds;
+- whether the callouts file loaded, and if not, why, in plain words;
+- every line she was asked to say, followed stage by stage: sent, queued, spoken (with the time it took), or exactly
+  where it stopped. If she can't be reached, the plugin starts her when the kit is installed, or Windows' own voice
+  says the line instead, and the row says which;
+- buttons: Test, Test a possible find, Test a confirmed find (made-up Stratum Tectonicas notices), Start the ship's
+  computer, Check now, Open callouts file, Open notice log, How to use.
+
+The notice log, `%LOCALAPPDATA%\ZW-ShipsComputer\notices.jsonl`, holds every notice she hears: time, title,
+detail, which rule fit, and the callouts file's state. That's the real wording, for writing your own rules. It rolls
+over at 1 MB.
 
 **Callouts.** The file is `%LOCALAPPDATA%\ZW-ShipsComputer\callouts.json`; the installer starts it from
 [`observatory/callouts.example.json`](observatory/callouts.example.json). Each entry has these fields:

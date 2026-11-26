@@ -4,6 +4,8 @@
 // the plugin starts the ship's computer with Observatory, and the computer stops itself when Observatory closes.
 // Everything stays on 127.0.0.1; if the computer is not running, a notice is dropped quietly.
 // Made by Rook and Claudia, 2026. MIT licence.
+// v0.4.1: alarm bells per callout; "all" and "not" word lists, so a possible find and a confirmed one take different
+//         callouts; Test a possible and Test a confirmed callout.
 // v0.4.0: whisper always or in set hours (or silent then), mood and intensity, extra pause, pace, variety, callouts file,
 //         Test a callout. v0.3.0: starts and stops the ship's computer with Observatory. v0.2.0: settings page, Test button.
 using System;
@@ -83,17 +85,24 @@ namespace ObservatoryNicole
         public int Variety { get; set; } = 80;
 
         [SettingNewGroup("Callouts")]
-        [SettingDisplayName("Callouts file (JSON list: match, say, mood, intensity, urgent, voice, pause_ms)")]
+        [SettingDisplayName("Callouts file (JSON list: match, all, not, say, mood, intensity, urgent, alarm, voice, pause_ms)")]
         public string CalloutsFile { get; set; } = @"%LOCALAPPDATA%\ZW-ShipsComputer\callouts.json";
 
-        [SettingDisplayName("Test a callout (a made-up Stratum Tectonicas notice)")]
+        [SettingDisplayName("Test a possible find (a made-up Stratum Tectonicas notice)")]
         [System.Text.Json.Serialization.JsonIgnore]
         public Action TestCallout { get; internal set; }
+
+        [SettingDisplayName("Test a confirmed find (a made-up Stratum Tectonicas notice)")]
+        [System.Text.Json.Serialization.JsonIgnore]
+        public Action TestConfirmed { get; internal set; }
     }
 
     public class Callout
     {
         public string Match { get; set; }
+        public List<string> All { get; set; }
+        public List<string> Not { get; set; }
+        public bool? Alarm { get; set; }
         public string Say { get; set; }
         public string Mood { get; set; }
         public int? Intensity { get; set; }
@@ -119,6 +128,7 @@ namespace ObservatoryNicole
                 if (!StartKit()) Speak("Commander. [chuckle] Nicole here. Observatory link is green.", true, null);
             };
             settings.TestCallout = () => Handle("Stratum Tectonicas", "Possible biological signal on this planet");
+            settings.TestConfirmed = () => Handle("Stratum Tectonicas", "Confirmed: scan complete");
         }
 
         public AboutInfo AboutInfo => new AboutInfo
@@ -130,7 +140,7 @@ namespace ObservatoryNicole
         };
         public string Name => "Nicole (ship's computer)";
         public string ShortName => "Nicole";
-        public string Version => "0.4.0";
+        public string Version => "0.4.1";
         public PluginUI PluginUI => new PluginUI(PluginUI.UIType.None, null);
         public object Settings
         {
@@ -141,6 +151,7 @@ namespace ObservatoryNicole
                 {
                     s.Test = settings.Test;
                     s.TestCallout = settings.TestCallout;
+                    s.TestConfirmed = settings.TestConfirmed;
                     settings = s;
                 }
             }
@@ -219,10 +230,22 @@ namespace ObservatoryNicole
                     calloutsStamp = stamp;
                 }
                 foreach (var c in callouts)
-                    if (!string.IsNullOrWhiteSpace(c?.Match) && haystack.IndexOf(c.Match, StringComparison.OrdinalIgnoreCase) >= 0) return c;
+                    if (Fits(c, haystack)) return c;
             }
             catch { }
             return null;
+        }
+
+        // a rule fits when its match word is found, every "all" word is found and no "not" word is found (any case);
+        // a rule with neither match nor all never fits
+        static bool Fits(Callout c, string haystack)
+        {
+            if (c == null || (string.IsNullOrWhiteSpace(c.Match) && (c.All == null || c.All.Count == 0))) return false;
+            bool has(string w) => !string.IsNullOrWhiteSpace(w) && haystack.IndexOf(w, StringComparison.OrdinalIgnoreCase) >= 0;
+            if (!string.IsNullOrWhiteSpace(c.Match) && !has(c.Match)) return false;
+            if (c.All != null) foreach (var w in c.All) if (!has(w)) return false;
+            if (c.Not != null) foreach (var w in c.Not) if (has(w)) return false;
+            return true;
         }
 
         static bool InWindow(DateTime now, string from, string until)
@@ -250,6 +273,7 @@ namespace ObservatoryNicole
                     ["pause_ms"] = rule?.Pause_ms ?? settings.PauseMs,
                     ["pace"] = settings.Casual ? "casual" : "steady",
                     ["temperature"] = settings.Variety / 100.0,
+                    ["alarm"] = rule?.Alarm ?? false,
                 };
                 // the content type rides on the content object, never on the request headers
                 _ = Http.PostAsync(settings.Endpoint, new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json"));

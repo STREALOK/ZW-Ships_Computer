@@ -144,6 +144,7 @@ def style_opts(body):
             o["temperature"] = round(min(1.2, (o["temperature"] or 0.8) + 0.15), 2)
     except (TypeError, ValueError):
         pass
+    o["alarm"] = bool(body.get("alarm"))
     return o
 
 
@@ -172,7 +173,7 @@ def selftest():
     ok &= style_text("Found one. Big one.", "surprised", 3) == "[surprised] Found one! [surprised] Big one!"
     ok &= style_text("Found one.", "nonsense", 3) == "Found one." and style_text("Found one.", "happy", 0) == "Found one."
     ok &= style_opts({"pause_ms": 99999, "temperature": 5})["pause_ms"] == 3000 and style_opts({"temperature": 5})["temperature"] == 1.2
-    ok &= style_opts({"intensity": 3})["temperature"] == 0.95 and style_opts({})["temperature"] is None
+    ok &= style_opts({"intensity": 3})["temperature"] == 0.95 and style_opts({"alarm": True})["alarm"] and not style_opts({})["alarm"] and style_opts({})["temperature"] is None
     ok &= in_window("23:30", ["23:00", "08:00"]) and in_window("07:59", ["23:00", "08:00"])
     ok &= not in_window("08:00", ["23:00", "08:00"]) and not in_window("12:00", ["23:00", "08:00"])
     ok &= in_window("13:00", ["12:00", "14:00"]) and not in_window("14:00", ["12:00", "14:00"]) and not in_window("13:00", None)
@@ -299,6 +300,20 @@ def make_chime(sr=24000):
     gap = lambda d: np.zeros(int(sr * d), np.float32)
     return np.concatenate([tone(880, 0.09), gap(0.03), tone(1320, 0.13), gap(0.12)]), sr
 
+def make_alarm(sr=24000):
+    """alarm bells: our own struck bells (a fundamental and three inharmonic partials, each decaying), two rising rounds
+    of ding-ding-DONG; louder and brighter than the chime, made here, no clip from anywhere"""
+    import numpy as np
+
+    def bell(f, d):
+        t = np.arange(int(sr * d)) / sr
+        s = sum(a * np.sin(2 * np.pi * f * m * t) * np.exp(-k * t) for m, a, k in ((1.0, 1.0, 4.0), (2.76, 0.5, 7.0), (5.40, 0.25, 11.0), (8.93, 0.12, 16.0)))
+        s = s * np.minimum(1.0, np.minimum(t / 0.003, (d - t) / 0.03))
+        return (0.34 * s / max(1e-9, float(np.max(np.abs(s))))).astype(np.float32)
+    gap = lambda d: np.zeros(int(sr * d), np.float32)
+    one = [bell(1046.5, 0.17), bell(1046.5, 0.17), bell(1318.5, 0.42)]
+    return np.concatenate(one + [gap(0.10)] + one + [gap(0.18)]), sr
+
 
 class Box:
     """one line at a time; each sentence is made while the one before it plays"""
@@ -341,7 +356,9 @@ class Box:
                 if c is None:
                     break
                 if first:
-                    if chime:
+                    if opts.get("alarm"):
+                        self.player.play(*make_alarm())
+                    elif chime:
                         self.player.play(*self.chime)
                     rec["first_audio_ms"] = round((time.perf_counter() - t_in) * 1000)
                     first = False

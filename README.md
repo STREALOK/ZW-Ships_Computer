@@ -62,16 +62,19 @@ Options, typed after `INSTALL.bat` in a command window:
   1 once, 2 before every sentence, 3 that and every sentence exclaimed. Also an extra pause after each sentence, a
   casual pace (sentences made together), and variety (50 calm to 120 lively). Moods are Chatterbox tags, so they act
   only on the GPU voice.
-- **Callouts:** a JSON file of your own lines for notices that matter. **Test a callout** fires a made-up Stratum
-  Tectonicas notice.
+- **Callouts:** a JSON file of your own lines for notices that matter. **Test a possible find** and **Test a confirmed
+  find** fire made-up Stratum Tectonicas notices.
 
 **Callouts.** The file is `%LOCALAPPDATA%\ZW-ShipsComputer\callouts.json`; the installer starts it from
 [`observatory/callouts.example.json`](observatory/callouts.example.json). Each entry has these fields:
 
-- `match` (required): words found in the notice's title or detail, any case. The first match wins.
+- `match`: words found in the notice's title or detail, any case. The first rule that fits wins.
+- `all` and `not`: lists of words that must all appear, or must not appear. With them a possible find and a
+  confirmed one take different callouts. A rule needs `match` or `all`.
 - `say`: your own line, with `{prefix}`, `{title}` and `{detail}` filled in.
 - `mood` and `intensity`, as in Style.
 - `urgent`: speak even in quiet or silent hours.
+- `alarm`: alarm bells before the line instead of the chime.
 - `voice` and `pause_ms`.
 
 The file is read again whenever it changes, and a broken file is skipped, never fatal.

@@ -1,9 +1,20 @@
 [
  {
   "match": "Stratum Tectonicas",
-  "say": "{prefix} [gasp] Stratum Tectonicas! [laugh] That's the big money. Land, land, land!",
+  "not": [
+   "possible"
+  ],
+  "say": "{prefix} Stratum Tectonicas confirmed! [gasp] That is the big money, captain!",
   "mood": "surprised",
   "intensity": 3,
+  "urgent": true,
+  "alarm": true
+ },
+ {
+  "match": "Stratum Tectonicas",
+  "say": "{prefix} [gasp] Possible Stratum Tectonicas down there. Worth a look.",
+  "mood": "surprised",
+  "intensity": 1,
   "urgent": true
  },
  {

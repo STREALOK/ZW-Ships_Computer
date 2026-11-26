@@ -5,6 +5,7 @@
 // the plugin starts the ship's computer with Observatory, and the computer stops itself when Observatory closes.
 // If the ship's computer can't be reached, the line is spoken by Windows' own voice instead (a setting, on by default).
 // Everything stays on 127.0.0.1. Made by Rook and Claudia, 2026. MIT licence.
+// v0.5.1: a test button pressed again within 3 s is ignored (and shown); Windows' voice speaks one line at a time.
 // v0.5.0: dropdowns and short labels in the settings; the Nicole tab (status, callouts, activity, buttons); every send
 //         followed to "spoken" or to where it stopped; the contingency (start the kit, else Windows' voice); the
 //         callouts file read shared, with its reason kept when it can't be read.
@@ -212,7 +213,7 @@ namespace ObservatoryNicole
         };
         public string Name => "Nicole (ship's computer)";
         public string ShortName => "Nicole";
-        public string Version => "0.5.0";
+        public string Version => "0.5.1";
         public PluginUI PluginUI => ui ??= new PluginUI(PluginUI.UIType.Panel, new StatusPanel());
         public object Settings
         {
@@ -245,9 +246,34 @@ namespace ObservatoryNicole
         public void CancelNotification(Guid guid) { }
 
         // ---- the buttons (settings and the Nicole tab)
-        public void TestPlain() => _ = Run("Test", "Commander. [chuckle] Nicole here. Observatory link is green.", true, null, "");
-        public void TestFind(bool confirmed) =>
+        public void TestPlain()
+        {
+            if (Debounced("test", "Test")) return;
+            _ = Run("Test", "Commander. [chuckle] Nicole here. Observatory link is green.", true, null, "");
+        }
+        public void TestFind(bool confirmed)
+        {
+            if (Debounced(confirmed ? "confirmed" : "possible", confirmed ? "Test: a confirmed find" : "Test: a possible find")) return;
             Handle("Stratum Tectonicas", confirmed ? "Confirmed: scan complete" : "Possible biological signal on this planet", true);
+        }
+
+        static readonly Dictionary<string, DateTime> lastPress = new Dictionary<string, DateTime>();
+
+        // a button pressed again within 3 s is ignored, and the tab says so (his test of 26 Nov 2026: spamming Test)
+        static bool Debounced(string key, string what)
+        {
+            lock (lastPress)
+            {
+                var now = DateTime.Now;
+                if (lastPress.TryGetValue(key, out var t) && (now - t).TotalSeconds < 3)
+                {
+                    NicoleState.Add(what, "").Set("ignored: pressed again within 3 s");
+                    return true;
+                }
+                lastPress[key] = now;
+                return false;
+            }
+        }
         public void CheckCallouts() => MatchCallout("", out _);
         public void StartNow()
         {
@@ -323,7 +349,7 @@ namespace ObservatoryNicole
                     }
                     if (!NicoleState.BoxUp)
                     {
-                        if (settings.WindowsFallback) { SpeakWindows(text); a.Set("not reachable: spoken by Windows' voice instead"); }
+                        if (settings.WindowsFallback) { a.Set("not reachable: Windows' voice is speaking it"); a.Set(await SpeakWindowsAsync(text)); }
                         else a.Set("not reachable: not spoken (Windows' voice fallback is off)");
                         return;
                     }
@@ -398,21 +424,36 @@ namespace ObservatoryNicole
 
         static string Short(string s) => s == null ? "" : (s.Length > 160 ? s.Substring(0, 160) + "…" : s);
 
-        /// <summary>The contingency voice: Windows' own SAPI voice, tags left out, on a background thread.</summary>
-        static void SpeakWindows(string text)
+        static readonly SemaphoreSlim WinVoice = new SemaphoreSlim(1, 1);
+        static int winWaiting;
+
+        /// <summary>The contingency voice: Windows' own SAPI voice, tags left out, one line at a time, three at most
+        /// waiting; returns what happened, for the line's row on the Nicole tab.</summary>
+        static async Task<string> SpeakWindowsAsync(string text)
         {
-            string plain = Regex.Replace(text, @"\[[A-Za-z ]{2,20}\]", " ").Trim();
-            Task.Run(() =>
+            if (Interlocked.Increment(ref winWaiting) > 3)
             {
-                try
+                Interlocked.Decrement(ref winWaiting);
+                return "not reachable, and not spoken: Windows' voice already has 3 lines waiting";
+            }
+            await WinVoice.WaitAsync();
+            try
+            {
+                string plain = Regex.Replace(text, @"\[[A-Za-z ]{2,20}\]", " ").Trim();
+                await Task.Run(() =>
                 {
-                    var t = Type.GetTypeFromProgID("SAPI.SpVoice");
-                    if (t == null) return;
+                    var t = Type.GetTypeFromProgID("SAPI.SpVoice") ?? throw new InvalidOperationException("this PC has no Windows voice");
                     dynamic v = Activator.CreateInstance(t);
                     v.Speak(plain, 0);
-                }
-                catch { }
-            });
+                });
+                return "not reachable: spoken by Windows' voice instead";
+            }
+            catch (Exception e) { return "not reachable, and Windows' voice failed: " + Short(e.Message); }
+            finally
+            {
+                WinVoice.Release();
+                Interlocked.Decrement(ref winWaiting);
+            }
         }
 
         bool KitInstalled()

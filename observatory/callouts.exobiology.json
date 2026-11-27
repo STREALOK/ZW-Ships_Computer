@@ -1,0 +1,116 @@
+[
+ {
+  "match": "Tectonicas",
+  "all": ["confirm", "galactic"],
+  "not": ["unconfirm", "not confirm"],
+  "say": "{prefix} [gasp] Stratum Tectonicas, confirmed, and nobody in the galaxy has logged it here! Ninety-five million, Commander! I am remaining calm! I am not remaining calm!",
+  "mood": "surprised",
+  "intensity": 3,
+  "urgent": true,
+  "alarm": "pulse"
+ },
+ {
+  "match": "Tectonicas",
+  "all": ["confirm"],
+  "not": ["unconfirm", "not confirm"],
+  "say": "{prefix} [gasp] STRATUM TECTONICAS, CONFIRMED! Nineteen million credits on the ground! This is not a drill, Commander! Land, land, land!",
+  "mood": "surprised",
+  "intensity": 3,
+  "urgent": true,
+  "alarm": "pulse"
+ },
+ {
+  "match": "Tectonicas",
+  "all": ["sample"],
+  "say": "{prefix} [laugh] Tectonicas sample in the jar! Keep going, Commander. This rock pays like a mine.",
+  "mood": "happy",
+  "intensity": 2,
+  "urgent": true
+ },
+ {
+  "match": "Tectonicas",
+  "all": ["galactic"],
+  "not": ["not present", "not predicted", "unlikely"],
+  "say": "{prefix} [gasp] Possible Stratum Tectonicas, and maybe a first for the whole galaxy! Map it, Commander! Map it now!",
+  "mood": "surprised",
+  "intensity": 3,
+  "urgent": true
+ },
+ {
+  "match": "Tectonicas",
+  "not": ["not present", "not predicted", "unlikely"],
+  "say": "{prefix} [gasp] Possible Stratum TECTONICAAAAAS! Ooh, Commander, nineteen million might be down there! Get the probes out!",
+  "mood": "surprised",
+  "intensity": 3,
+  "urgent": true
+ },
+ {
+  "match": "Fonticulua Fluctus",
+  "not": ["not present", "not predicted", "unlikely"],
+  "say": "{prefix} [gasp] Fonticulua Fluctus! The richest moss in the galaxy, right under us! I may need a moment, Commander!",
+  "mood": "surprised",
+  "intensity": 3,
+  "urgent": true
+ },
+ {
+  "match": "Tussock Stigmasis",
+  "not": ["not present", "not predicted", "unlikely"],
+  "say": "{prefix} [gasp] Tussock Stigmasis! Grass worth a small fleet! Boots on the ground, please!",
+  "mood": "surprised",
+  "intensity": 3,
+  "urgent": true
+ },
+ {
+  "match": "Stratum Cucumisis",
+  "all": ["confirm"],
+  "not": ["unconfirm", "not confirm"],
+  "say": "{prefix} [gasp] Stratum Cucumisis, confirmed! Sixteen million on the ground, Commander! Down we go!",
+  "mood": "surprised",
+  "intensity": 2,
+  "urgent": true,
+  "alarm": "pulse"
+ },
+ {
+  "match": "Stratum Cucumisis",
+  "not": ["not present", "not predicted", "unlikely"],
+  "say": "{prefix} [happy] Possible Stratum Cucumisis. Sixteen million, Commander. Worth the descent.",
+  "mood": "happy",
+  "intensity": 1
+ },
+ {
+  "match": "Clypeus Speculumi",
+  "not": ["not present", "not predicted", "unlikely"],
+  "say": "{prefix} [happy] Clypeus Speculumi. Sixteen million in a seashell, Commander.",
+  "mood": "happy",
+  "intensity": 1
+ },
+ {
+  "match": "Cactoida Vermis",
+  "not": ["not present", "not predicted", "unlikely"],
+  "say": "{prefix} [happy] Cactoida Vermis. Sixteen million worth of cactus. Mind the spines.",
+  "mood": "happy",
+  "intensity": 1
+ },
+ {
+  "match": "Stratum",
+  "all": ["confirm"],
+  "not": ["unconfirm", "not confirm", "Paleas", "Excutitus", "Laminamus", "Araneamus", "Limaxus", "Frigus"],
+  "say": "{prefix} [surprised] Stratum confirmed, Commander! On a high metal content world, that is Tectonicas country!",
+  "mood": "surprised",
+  "intensity": 2,
+  "urgent": true,
+  "alarm": "pulse"
+ },
+ {
+  "match": "galactic codex",
+  "say": "{prefix} [surprised] Possibly a first for the whole galaxy, Commander. Your name on it, if we are quick.",
+  "mood": "surprised",
+  "intensity": 2
+ },
+ {
+  "match": "Earth-like",
+  "say": "{prefix} [happy] An Earth-like world. Somebody get the camera.",
+  "mood": "happy",
+  "intensity": 1
+ }
+]

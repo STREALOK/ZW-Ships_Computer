@@ -98,6 +98,17 @@ over at 1 MB.
 
 The file is read again whenever it changes, and a broken file is skipped, never fatal.
 
+**A ready-made set for exobiology.** [`observatory/callouts.exobiology.json`](observatory/callouts.exobiology.json)
+holds 14 rules for bio-scanning in Elite Dangerous:
+- the high-value species: Stratum Tectonicas, Fonticulua Fluctus, Tussock Stigmasis, Stratum Cucumisis, Clypeus
+  Speculumi and Cactoida Vermis;
+- possible and confirmed finds told apart, with the pulse alarm for a confirmed Stratum;
+- first finds for the galactic codex, and Earth-like worlds.
+
+To use it, copy it over `%LOCALAPPDATA%\ZW-ShipsComputer\callouts.json`, or copy the rules you want into yours. Its
+match words are best guesses at BioInsights' wording. The notice log on the Nicole tab shows the real text, so adjust
+them to what your log shows.
+
 ## Her page
 
 Open http://127.0.0.1:8765/ in your browser. Everything on it is live:

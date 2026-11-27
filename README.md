@@ -45,11 +45,12 @@ Options, typed after `INSTALL.bat` in a command window:
 
 | What | How |
 |---|---|
-| Her page: type a line for her to say, or chat with her | open http://127.0.0.1:8765/ |
+| Her page: how she's doing, what she's saying, a line for her to say in your style, chat, settings and buttons | open http://127.0.0.1:8765/ (see **Her page** below) |
 | Start or stop her without Observatory | `START.bat`, `STOP.bat` |
 | Make her say something from a script | `runtime\venv\Scripts\python.exe app\say.py "Docking complete."` (add `--high` to speak even in quiet hours, `--casual` for chatty pacing) |
 | Expression tags (GPU voice) | write them in the text: `[laugh]`, `[chuckle]`, `[sigh]`, `[whispering]`, `[gasp]`, `[groan]`, `[clear throat]` and more |
-| Your name, quiet hours, the voice | `config\computer.json` (then STOP and START) |
+| Her voice, quiet hours, alarm sound, repeat guard, sleep timers, where her brain lives | her page's **Settings** card: saved to `config\computer.json`, live at once |
+| Your name and her persona | `config\computer.json` (then STOP and START) |
 
 **In Observatory** the plugin has two places.
 
@@ -97,6 +98,39 @@ over at 1 MB.
 
 The file is read again whenever it changes, and a broken file is skipped, never fatal.
 
+## Her page
+
+Open http://127.0.0.1:8765/ in your browser. Everything on it is live:
+
+- **How Nicole is doing**, every 2 seconds:
+  - whether she's answering, and her verdict in plain words;
+  - a **Now** line: what she's saying, what's waiting, or what's resting;
+  - meters for the graphics card's memory, the PC's memory and the pagefile;
+  - her voice and her brain, awake or resting, with how long each took to wake;
+  - her saved lines, and **Copy diagnostic report**.
+- **Your line**: type a line for her to say. Under it is the style row: whisper (off, on, or in quiet hours), a
+  mood and its strength, a pause after each sentence, variety, casual pace, and an alarm before the line. Your browser
+  remembers these.
+- **Chat**: talk with her brain. Her replies use the whisper and mood you set.
+- **Activity**: her last 20 lines. Each shows where it came from (you, chat, a notice, a warning, a test), its first
+  words, and where it is: waiting, speaking, spoken (with when the first sound came and when it was done), or skipped,
+  dropped or failed, with the reason.
+- **Settings**:
+  - her voice;
+  - quiet hours, and what notices do in them: held for the morning, whispered, or kept silent;
+  - the alarm sound, with **Test alarm**, and the repeat guard;
+  - how soon her voice rests and her brain sleeps;
+  - whether her brain lives on the processor or the graphics card, with **Restart her brain now**.
+
+  Each change is saved to `config\computer.json` (where the brain lives goes to `config\install.json`). The old
+  file is kept under `config\history\`, and `logs\config-changes.jsonl` gets one line, old → new.
+- **Controls**: rest or wake her voice, put her brain to sleep or wake it, a test line, and clear the line cache.
+
+**She rests when it's quiet.** After a minute with nothing to say, her acted voice moves off the graphics card into
+the PC's memory, so your games get the card back. The next line wakes her in about a second. The local brain starts
+on your first chat (a few seconds) and stops after five minutes without one. The Settings card changes both, or
+`idle_park_s`, `brain_idle_s` and `brain_on_start` in `config\computer.json`.
+
 ## The brain: three choices
 
 - **Local** (default): Dolphin 3.0 Llama 3.2 3B runs in `llama-server` on your PC, on the GPU when there's room,
@@ -114,7 +148,8 @@ The file is read again whenever it changes, and a broken file is skipped, never 
 ## Privacy
 
 She listens on `127.0.0.1` only, and refuses requests from web pages on other sites. Her logs keep timings and
-lengths, never what was said. The one exception is the plugin's notice log of Observatory's own notices, which you
+lengths, never what was said. Her page's Activity list shows the first words of her last lines; they live in her
+memory only, never in a file. The one exception is the plugin's notice log of Observatory's own notices, which you
 can switch off in its settings. Nothing leaves your PC except:
 
 - the downloads at install time;

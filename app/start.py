@@ -1,5 +1,6 @@
-"""start.py - ZW Ship's Computer launcher: starts the brain (llama-server, when the brain is local and installed) and the
-ship's computer, with no windows. With --exit-with PID both stop when that process ends: the Observatory plugin passes
+"""start.py - ZW Ship's Computer launcher: starts the ship's computer with no windows. Her brain (llama-server, when the
+brain is local and installed) wakes on the first chat and sleeps after brain_idle_s; "brain_on_start": true in
+config\\computer.json starts it here at once, as before. With --exit-with PID both stop when that process ends: the Observatory plugin passes
 Observatory's own process id, so the computer starts and stops with Observatory. Output goes to logs\\start.log.
 Run by START.bat, by the Observatory plugin, and by the installer's last step.
 Made by Rook and Claudia, 2026.
@@ -39,20 +40,8 @@ def main():
     sys.path.insert(0, APP)
     import ships_computer as sc
     cfg = sc.load_cfg()
-    if cfg["brain"].get("mode") == "local" and os.path.exists(LLAMA) and os.path.exists(GGUF) and not answers(8081):
-        args = [LLAMA, "-m", GGUF, "--host", "127.0.0.1", "--port", "8081", "-c", "4096"]
-        args += ["-ngl", "99"] if cfg.get("brain_gpu") else ["-ngl", "0"]
-        brain = subprocess.Popen(args, stdout=fh, stderr=fh, creationflags=0x08000000)   # no window
-        with open(PIDF, "w", encoding="ascii") as p:
-            p.write(str(brain.pid))
-
-        def stop_brain():
-            brain.terminate()
-            try:
-                os.remove(PIDF)
-            except OSError:
-                pass
-        sc.QUIT_HOOKS.append(stop_brain)
+    if cfg.get("brain_on_start") and sc.brain_local(cfg) and not answers(8081):
+        brain = sc.brain_start(cfg)   # stopped on quit by the ship's computer's own hook
         print("brain started on 127.0.0.1:8081, pid", brain.pid, flush=True)
     try:
         return sc.main(sys.argv[1:])

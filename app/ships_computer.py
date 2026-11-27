@@ -8,6 +8,10 @@ Everything runs on this PC and listens on 127.0.0.1 only.
   POST /say         {"text": "...", "voice": optional}                                    no chime
   POST /chat        {"message": "..."}                       the brain answers, the voice speaks the answer
   POST /skip        stops the line being spoken
+  GET  /diag        how she's doing, in plain words and numbers      GET /diag/report   the same, to copy and send
+  GET  /activity    the last 20 lines and where each one is
+  GET  /config      her settings    POST /config {"set": {...}}   checked, saved to config\\computer.json, live at once
+  POST /control     {"action": "park", "wake", "brain_sleep", "brain_wake", "brain_restart", "cache_clear", "test_line" or "test_alarm"}
   POST /quit        stops the ship's computer and the brain it started
 Guards: a Host other than 127.0.0.1 or localhost is refused, a request sent by another web site (its Origin) is
 refused, and a POST must be application/json. The logs keep timings, voice ids and lengths, never the text.
@@ -44,7 +48,15 @@ CACHE_CAP_MB = 500
 STALE_S = 300                            # a notice that waited longer than this is dropped, not played late
 STATS = {"recent": collections.deque(maxlen=12), "gpu": {}, "ram": {}, "verdict": "starting", "plain": "Nicole is starting.",
          "minimum": "", "best_s": None, "best_free_mb": None, "warned_at": 0.0, "errors": collections.deque(maxlen=20),
-         "cache_hits": 0, "cache_saves": 0, "dropped": 0, "started": datetime.datetime.now().astimezone().isoformat(timespec="seconds")}
+         "cache_hits": 0, "cache_saves": 0, "dropped": 0, "started": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+         "voice_state": "awake", "last_park_s": None, "last_wake_s": None, "parked_at": None,
+         "brain_state": "unknown", "last_brain_wake_s": None, "brain_slept_at": None}
+ACTIVITY = collections.OrderedDict()     # the last 40 lines and where each one is (the page's Activity list)
+ACT_LOCK, CFG_LOCK = threading.Lock(), threading.Lock()
+LLAMA = os.path.join(ROOT, "runtime", "llama", "llama-server.exe")
+GGUF = os.path.join(MODELS, "brain", "Dolphin3.0-Llama3.2-3B-Q4_K_M.gguf")
+PIDF = os.path.join(ROOT, "runtime", "brain.pid")
+BRAIN = {"proc": None}                   # the brain this computer started; only that one is ever stopped
 DEFAULTS = {
     "captain": "Commander",
     "voice": "c:nicole",
@@ -55,6 +67,9 @@ DEFAULTS = {
     "morning_brief": "08:00",
     "greet_on_start": True,
     "alarm_sound": "warm",
+    "idle_park_s": 60,          # her acted voice rests in RAM after this many quiet seconds (0 = never); waking takes about a second
+    "brain_idle_s": 300,        # the local brain stops after this many seconds without a chat (0 = never); the next chat wakes it
+    "brain_on_start": False,    # true: start.py starts the brain at once, as before; false: it wakes on the first chat
     "cap": 300,
     "persona": ("You are Nicole, the ship's computer: warm, witty, a little cheeky and playful, and fond of {captain}. "
                 "You speak out loud, so answer in one to three short sentences of plain speech, with no lists, no emoji "
@@ -193,6 +208,58 @@ def selftest():
     ok &= in_window("13:00", ["12:00", "14:00"]) and not in_window("14:00", ["12:00", "14:00"]) and not in_window("13:00", None)
     c = load_cfg()
     ok &= c["brain"]["max_tokens"] == 160 and "{captain}" in c["persona"]
+    good, bad = check_config({"alarm_sound": "deep", "quiet": ["23:00", "08:00"], "idle_park_s": "60", "brain_gpu_layers": 0}, {"c:nicole": 0})
+    ok &= good == {"alarm_sound": "deep", "quiet": ["23:00", "08:00"], "idle_park_s": 60, "brain_gpu_layers": 0} and bad == []
+    ok &= check_config({"alarm_sound": "twang", "quiet": ["25:00", "08:00"], "brain_gpu_layers": 50, "voice": "nobody", "evil": 1}, {"c:nicole": 0})[1] == [
+        "alarm_sound", "quiet", "brain_gpu_layers", "voice", "evil"]
+    ok &= check_config({"quiet": "off", "voice": ["x"], "cooldown_s": "x"}, {"c:nicole": 0}) == ({"quiet": None}, ["voice", "cooldown_s"])
+    import tempfile, shutil
+    td = tempfile.mkdtemp(prefix="shipscomputer-selftest-")
+    p, hd, lg = os.path.join(td, "computer.json"), os.path.join(td, "history"), os.path.join(td, "changes.jsonl")
+    with open(p, "w", encoding="utf-8") as fh:
+        json.dump({"_help": "kept", "voice": "c:nicole", "cooldown_s": 120}, fh)
+    d = save_config({"cooldown_s": 300}, p, hd, lg)
+    ok &= d == {"cooldown_s": [120, 300]} and json.load(open(p, encoding="utf-8")) == {"_help": "kept", "voice": "c:nicole", "cooldown_s": 300}
+    ok &= len(os.listdir(hd)) == 1 and save_config({"cooldown_s": 300}, p, hd, lg) == {} and len(open(lg, encoding="utf-8").read().splitlines()) == 1
+    ok &= save_config({"brain_gpu": True}, os.path.join(td, "install.json"), hd, lg) == {"brain_gpu": [None, True]}
+    shutil.rmtree(td, ignore_errors=True)
+
+    class _E:
+        voices = {"c:nicole": 0, "k:af_nicole": 0}
+
+        def pick(self, wanted, fallback):
+            return wanted if wanted in self.voices else fallback
+
+    class _C:
+        eng, voice = _E(), "c:nicole"
+
+        def quiet_now(self):
+            return False
+    ok &= page_line({"text": "Hi."}, _C()) == ("c:nicole", "Hi.", False, True, {"pause_ms": 0, "temperature": None, "alarm": "", "source": "page"})
+    ok &= page_line({"text": "Hi.", "pace": "steady"}, _C())[3] is False and page_line({"text": "Hi.", "whisper": "on", "casual": False}, _C())[2:4] == (True, False)
+    ok &= page_line({"text": "Hi.", "whisper": "quiet", "voice": "k:af_nicole"}, _C())[:3] == ("k:af_nicole", "Hi.", False)
+    ok &= now_line() == "Now: quiet, and ready."
+    act(-1, ts=now_iso(), state="waiting", preview="Hi")
+    ok &= "1 line waiting" in now_line()
+    act(-1, state="speaking", started=now_iso())
+    ok &= "speaking line -1" in now_line()
+    act(-1, state="spoken", done_ms=10)
+    ok &= ACTIVITY[-1]["state"] == "spoken" and ACTIVITY[-1]["preview"] == "Hi" and now_line() == "Now: quiet, and ready."
+    ACTIVITY.pop(-1, None)
+
+    class _M:
+        dev = "cuda"
+
+        def to(self, d):
+            self.dev = d
+            return self
+    keep = dict(STATS)
+    e = Engines.__new__(Engines)
+    e.lock, e.cbox, e.conds = threading.Lock(), type("C", (), {})(), {"x": _M()}
+    e.cbox.t3, e.cbox.s3gen, e.cbox.ve = _M(), _M(), _M()
+    ok &= e.park() is not None and e.cbox.t3.dev == "cpu" and e.conds["x"].dev == "cpu" and e.parked and STATS["voice_state"] == "parked"
+    ok &= e.park() is None and e.wake() is not None and e.cbox.ve.dev == "cuda" and not e.parked and STATS["voice_state"] == "awake"
+    STATS.clear(); STATS.update(keep)
     print("selftest:", "PASS" if ok else "FAIL")
     return 0 if ok else 1
 
@@ -327,12 +394,277 @@ def report_text(computer):
              f"queue: {len(q)} | dropped as too late {STATS['dropped']}",
              f"cache: {len(files)} files, {round(sum(os.path.getsize(f) for f in files) / 2 ** 20, 1)} MB, hits {STATS['cache_hits']}, saves {STATS['cache_saves']}",
              "voices: " + str(len(computer.eng.voices)) + " | engines: " + json.dumps(computer.eng.info),
-             "config: " + json.dumps({k: computer.cfg.get(k) for k in ("mode", "brain_gpu", "voice", "quiet", "quiet_mode", "alarm_sound")}) + " | brain: " + str(computer.cfg["brain"].get("mode")),
+             "config: " + json.dumps({k: computer.cfg.get(k) for k in ("mode", "brain_gpu", "voice", "quiet", "quiet_mode", "alarm_sound", "cooldown_s", "idle_park_s", "brain_idle_s", "brain_on_start")}) + " | brain: " + str(computer.cfg["brain"].get("mode")),
+             f"sleep: voice {STATS['voice_state']} (last rest {STATS['last_park_s']} s, last wake {STATS['last_wake_s']} s) | brain {STATS['brain_state']} on the {'card' if computer.cfg.get('brain_gpu') else 'processor'} (last wake {STATS['last_brain_wake_s']} s)",
              f"versions: python {platform.python_version()} | {platform.platform()} | torch {ver('torch')} | chatterbox-tts {ver('chatterbox-tts')} | kokoro-onnx {ver('kokoro-onnx')} | onnxruntime {ver('onnxruntime')}",
              "last lines (id, time, voice, chars, done ms, error):"]
     lines += [f"  {e.get('id')} {str(e.get('ts'))[11:19]} {e.get('voice')} {e.get('chars')} {e.get('done_ms')} {e.get('error') or ''}" for e in list(SPOKEN)[-20:]]
     lines += ["errors:"] + ["  " + e for e in STATS["errors"]] + ["(end of report)"]
     return "\n".join(lines)
+
+
+# ---------- the page: the tracker, the Now line, the settings, the buttons ----------
+CONFIG_KEYS = ("voice", "quiet", "quiet_mode", "alarm_sound", "cooldown_s", "idle_park_s", "brain_idle_s", "brain_gpu_layers")
+
+
+def now_iso():
+    return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def empty_card():
+    try:   # PyTorch keeps freed card memory for itself; this hands it back (no-op without PyTorch)
+        import torch
+        torch.cuda.empty_cache()
+    except Exception:
+        pass
+
+
+def act(line_id, **kw):
+    """put or update one line's place in ACTIVITY (waiting, speaking, spoken, skipped, dropped, failed); the oldest fall off past 40"""
+    if line_id is None:
+        return
+    with ACT_LOCK:
+        ACTIVITY.setdefault(line_id, {"id": line_id}).update(kw)
+        while len(ACTIVITY) > 40:
+            ACTIVITY.popitem(last=False)
+
+
+def now_line(computer=None):
+    """what she is doing right now, in plain words, and any hold-up (selftested)"""
+    with ACT_LOCK:
+        recs = [dict(r) for r in ACTIVITY.values()]
+    now = datetime.datetime.now().astimezone()
+
+    def ago(iso):
+        try:
+            return max(0.0, (now - datetime.datetime.fromisoformat(iso)).total_seconds())
+        except Exception:
+            return 0.0
+    bits = []
+    if STATS.get("voice_state") == "waking":
+        bits.append("waking her voice")
+    if STATS.get("brain_state") == "waking":
+        bits.append("waking her brain")
+    for r in recs:
+        if r.get("state") == "speaking":
+            bits.append(f"speaking line {r['id']} (\u201c{r.get('preview', '')}\u201d) for {ago(r.get('started')):.0f} s")
+    waiting = [r for r in recs if r.get("state") == "waiting"]
+    if waiting:
+        bits.append(f"{len(waiting)} line{'s' if len(waiting) != 1 else ''} waiting, the oldest for {max(ago(r.get('ts')) for r in waiting):.0f} s")
+    if bits:
+        return "Now: " + "; ".join(bits) + "."
+    rest = [w for k, v, w in (("voice_state", "parked", "her voice is resting"), ("brain_state", "asleep", "her brain is asleep")) if STATS.get(k) == v]
+    if rest:
+        return "Now: quiet; " + " and ".join(rest) + ". The next line wakes what it needs."
+    return "Now: quiet, and ready."
+
+
+def cache_size():
+    n, b = 0, 0
+    for f in glob.glob(os.path.join(CACHE_DIR, "*.wav")):
+        try:
+            b += os.path.getsize(f); n += 1
+        except OSError:
+            pass
+    return n, round(b / 2 ** 20, 1)
+
+
+def diag_extra(computer):
+    n, mb = cache_size()
+    return {"now": now_line(computer), "brain_place": "card" if computer.cfg.get("brain_gpu") else "processor",
+            "brain_mode": computer.cfg["brain"].get("mode"), "cache_files": n, "cache_mb": mb, "cache_cap_mb": CACHE_CAP_MB,
+            "quiet_now": computer.quiet_now(), "answered_at": now_iso()}
+
+
+def check_config(changes, voices):
+    """the page's settings, each key against its whitelist (pure; selftested): returns (the good ones, the refused keys)"""
+    good, bad = {}, []
+    for k, v in (changes or {}).items():
+        try:
+            if k == "voice" and v in voices:
+                good[k] = v
+            elif k == "quiet" and (v is None or v == "off"):
+                good[k] = None
+            elif (k == "quiet" and isinstance(v, (list, tuple)) and len(v) == 2 and v[0] != v[1]
+                  and all(isinstance(x, str) and re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", x) for x in v)):
+                good[k] = [v[0], v[1]]
+            elif k == "quiet_mode" and v in ("hold", "whisper", "silent"):
+                good[k] = v
+            elif k == "alarm_sound" and v in ALARMS:
+                good[k] = v
+            elif k == "cooldown_s" and 0 <= int(v) <= 3600:
+                good[k] = int(v)
+            elif k in ("idle_park_s", "brain_idle_s") and 0 <= int(v) <= 86400:
+                good[k] = int(v)
+            elif k == "brain_gpu_layers" and int(v) in (0, 99):
+                good[k] = int(v)
+            else:
+                bad.append(k)
+        except (TypeError, ValueError):
+            bad.append(k)
+    return good, bad
+
+
+def save_config(changes, path=None, hist=None, log=None):
+    """a config file written whole beside itself, read back, then os.replace; the old file goes to config\\history first, and
+    each save is one line, old -> new, in logs\\config-changes.jsonl. Every other key is kept. Returns the diff."""
+    path = path or CFG
+    hist = hist or os.path.join(ROOT, "config", "history")
+    log = log or os.path.join(LOGS, "config-changes.jsonl")
+    try:
+        cur = json.load(open(path, encoding="utf-8-sig"))
+    except FileNotFoundError:
+        cur = {}
+    diff = {k: [cur.get(k), v] for k, v in changes.items() if cur.get(k) != v}
+    if not diff:
+        return {}
+    import shutil
+    if os.path.exists(path):
+        os.makedirs(hist, exist_ok=True)
+        shutil.copy2(path, os.path.join(hist, os.path.basename(path)[:-5] + "." + datetime.datetime.now().strftime("%Y%m%dT%H%M%S%f") + ".json"))
+    cur.update(changes)
+    tmp = path + ".new"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+        json.dump(cur, fh, indent=1, ensure_ascii=False)
+        fh.write("\n")
+    json.load(open(tmp, encoding="utf-8"))   # it must read back before it replaces the old one
+    os.replace(tmp, path)
+    os.makedirs(os.path.dirname(log), exist_ok=True)
+    with open(log, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"ts": now_iso(), "file": os.path.basename(path), "changed": diff, "by": "the page"}, ensure_ascii=False) + "\n")
+    return diff
+
+
+def page_line(body, computer):
+    """a line from the page with its style row (whisper off/on/quiet, mood and strength, pause, variety, casual, alarm);
+    with none of it, the old line: casual unless pace is steady (selftested)"""
+    v = computer.eng.pick(str(body.get("voice") or ""), computer.voice)
+    text = style_text(str(body.get("text", "")), body.get("mood"), body.get("intensity"))
+    w = str(body.get("whisper") or "off")
+    whisper = w == "on" or (w == "quiet" and computer.quiet_now())
+    casual = bool(body["casual"]) if "casual" in body else body.get("pace") != "steady"
+    opts = style_opts(body)
+    opts["source"] = "page"
+    return v, text, whisper, casual, opts
+
+
+# ---------- the brain's sleep (local brain only): it wakes on the first chat and stops after brain_idle_s ----------
+def brain_local(cfg):
+    return cfg["brain"].get("mode") == "local" and os.path.exists(LLAMA) and os.path.exists(GGUF)
+
+
+def brain_up(timeout=1.0):
+    try:
+        return json.loads(urllib.request.urlopen("http://127.0.0.1:8081/health", timeout=timeout).read()).get("status") == "ok"
+    except Exception:
+        return False
+
+
+def brain_layers(cfg):
+    return 99 if cfg.get("brain_gpu") else 0
+
+
+def brain_start(cfg):
+    """llama-server with no window, on the graphics card or the processor as config says; its pid in runtime\\brain.pid"""
+    p = BRAIN["proc"]
+    if p is not None and p.poll() is None:
+        return p
+    os.makedirs(LOGS, exist_ok=True)
+    log = open(os.path.join(LOGS, "brain.log"), "a", encoding="utf-8")
+    p = subprocess.Popen([LLAMA, "-m", GGUF, "--host", "127.0.0.1", "--port", "8081", "-c", "4096", "-ngl", str(brain_layers(cfg))],
+                         stdout=log, stderr=log, creationflags=0x08000000)
+    BRAIN["proc"] = p
+    try:
+        with open(PIDF, "w", encoding="ascii") as fh:
+            fh.write(str(p.pid))
+    except OSError:
+        pass
+    return p
+
+
+def brain_sleep():
+    """stops only the brain this computer started; a brain started by anything else is left alone"""
+    p = BRAIN["proc"]
+    if p is None or p.poll() is not None:
+        return False
+    p.terminate()
+    try:
+        p.wait(10)
+    except Exception:
+        p.kill()
+    BRAIN["proc"] = None
+    try:
+        os.remove(PIDF)
+    except OSError:
+        pass
+    STATS.update(brain_state="asleep", brain_slept_at=now_iso())
+    return True
+
+
+def brain_wake(cfg, wait_s=90):
+    """start the brain if it is asleep and wait until it answers; the time it took goes to /diag"""
+    if not brain_local(cfg):
+        return None
+    if brain_up():
+        STATS["brain_state"] = "awake"
+        return 0.0
+    STATS["brain_state"] = "waking"
+    t0 = time.perf_counter()
+    p = brain_start(cfg)
+    while time.perf_counter() - t0 < wait_s:
+        if brain_up():
+            took = round(time.perf_counter() - t0, 1)
+            STATS.update(brain_state="awake", last_brain_wake_s=took)
+            return took
+        if p.poll() is not None:
+            break
+        time.sleep(0.5)
+    STATS["brain_state"] = "failed to wake"
+    return None
+
+
+QUIT_HOOKS.append(brain_sleep)
+
+
+def control(action, computer):
+    """the page's buttons: each one says what it did, and how long it took"""
+    eng, cfg = computer.eng, computer.cfg
+    if action == "park":
+        took = eng.park()
+        return {"done": "her voice is resting" if took is not None else "her voice was already resting, or has no graphics card", "took_s": took}
+    if action == "wake":
+        took = eng.wake()
+        eng.last_acted = time.time()   # the monitor then gives her the full rest timer before resting her again
+        return {"done": "her voice is awake" if took is not None else "her voice was already awake", "took_s": took}
+    if action in ("brain_sleep", "brain_wake", "brain_restart") and not brain_local(cfg):
+        return {"done": f"her brain is {STATS.get('brain_state')}: nothing to sleep or wake on this PC"}
+    if action == "brain_sleep":
+        if brain_sleep():
+            return {"done": "her brain is asleep"}
+        return {"done": "her brain was started by something else, so it is left alone" if brain_up() else "her brain was already asleep"}
+    if action in ("brain_wake", "brain_restart"):
+        if action == "brain_restart":
+            brain_sleep()
+            time.sleep(1.0)
+        computer.last_chat = time.time()
+        took = brain_wake(cfg)
+        where = "the graphics card" if cfg.get("brain_gpu") else "the processor"
+        return {"done": f"her brain is awake, on {where}" if took is not None else "her brain did not wake: see logs\\brain.log", "took_s": took}
+    if action == "cache_clear":
+        n = 0
+        for f in glob.glob(os.path.join(CACHE_DIR, "*.wav")):
+            try:
+                os.remove(f); n += 1
+            except OSError:
+                pass
+        return {"done": f"cleared {n} saved line{'s' if n != 1 else ''} from the cache"}
+    if action in ("test_line", "test_alarm"):
+        opts = {"source": "test", "alarm": "default" if action == "test_alarm" else ""}
+        text = ("Test alarm. This is how I sound when something big turns up." if action == "test_alarm"
+                else "Test line. Ship's computer here, loud and clear.")
+        computer.box.say(computer.voice, text, chime=action == "test_line", opts=opts)
+        return {"done": "queued", "id": opts.get("id")}
+    return {"error": "unknown action: " + str(action)[:40]}
 
 
 # ---------- engines ----------
@@ -379,9 +711,47 @@ class Engines:
                 return v
         return next(iter(self.voices), None)
 
+    def park(self):
+        """her acted voice rests in RAM: t3, s3gen, ve and every voice's conditionals move off the card and the card's cache
+        is emptied; the weights stay in this process, so waking is a copy back to the card, not a reload from disk"""
+        if self.cbox is None or getattr(self, "parked", False):
+            return None
+        with self.lock:
+            t0 = time.perf_counter()
+            for m in (self.cbox.t3, self.cbox.s3gen, self.cbox.ve):
+                m.to("cpu")
+            for c in self.conds.values():
+                c.to("cpu")
+            self.cbox.device = "cpu"
+            empty_card()
+            self.parked = True
+            took = round(time.perf_counter() - t0, 2)
+        STATS.update(voice_state="parked", last_park_s=took, parked_at=now_iso())
+        return took
+
+    def wake(self):
+        if self.cbox is None or not getattr(self, "parked", False):
+            return None
+        STATS["voice_state"] = "waking"
+        with self.lock:
+            t0 = time.perf_counter()
+            for m in (self.cbox.t3, self.cbox.s3gen, self.cbox.ve):
+                m.to("cuda")
+            for c in self.conds.values():
+                c.to("cuda")
+            self.cbox.device = "cuda"
+            self.parked = False
+            took = round(time.perf_counter() - t0, 2)
+        STATS.update(voice_state="awake", last_wake_s=took)
+        return took
+
     def synth(self, voice, text, whisper=False, temperature=None):
         import numpy as np
         kind, h = self.voices[voice]
+        if kind == "cbox":
+            self.last_acted = time.time()
+            if getattr(self, "parked", False):
+                self.wake()
         with self.lock:
             if kind == "cbox":
                 self.cbox.conds = self.conds[h]
@@ -474,6 +844,9 @@ class Box:
         if t and voice:
             opts = opts if opts is not None else {}
             opts["id"] = next(LINE_IDS)
+            words = untag(t)
+            act(opts["id"], ts=now_iso(), state="waiting", source=opts.get("source") or opts.get("kind") or "line", out="speakers",
+                voice=voice, preview=words[:50] + ("..." if len(words) > 50 else ""), chars=len(t))
             self.q.put((voice, t, chime, whisper, casual, opts, time.perf_counter()))
         return self.q.qsize()
 
@@ -485,9 +858,11 @@ class Box:
                 STATS["dropped"] += 1
                 SPOKEN.append({"id": opts.get("id"), "ts": datetime.datetime.now().astimezone().isoformat(timespec="seconds"), "voice": voice,
                                "chars": len(text), "done_ms": None, "skipped": True, "error": f"dropped: it waited {waited:.0f} s, too late to matter"})
+                act(opts.get("id"), state="dropped", error=f"it waited {waited:.0f} s, too late to matter")
                 self.q.task_done()
                 continue
             self.busy = True
+            act(opts.get("id"), state="speaking", started=now_iso(), waited_ms=round(waited * 1000))
             self.player.skip.clear()
             parts, chunks = (casual_chunks(text) if casual else sentences(text)), queue.Queue(maxsize=2)
             rec = {"ts": datetime.datetime.now().astimezone().isoformat(timespec="seconds"), "voice": voice,
@@ -532,6 +907,10 @@ class Box:
                 fh.write(json.dumps(rec) + "\n")
             print("spoke", json.dumps(rec), flush=True)
             SPOKEN.append({k: rec.get(k) for k in ("id", "ts", "voice", "chars", "done_ms", "skipped", "error")})
+            act(opts.get("id"), state="failed" if rec.get("error") else "skipped" if rec.get("skipped") else "spoken",
+                first_audio_ms=rec.get("first_audio_ms"), done_ms=rec.get("done_ms"), error=rec.get("error"), synth_ms=rec.get("synth_ms"))
+            if voice.startswith("c:"):
+                empty_card()
             if rec.get("error"):
                 STATS["errors"].append(f"{rec['ts'][11:19]} line {rec.get('id')}: {rec['error']}")
             elif voice.startswith("c:") and rec["synth_ms"]:
@@ -551,6 +930,7 @@ class Computer:
             ALARM_DEFAULT["kind"] = cfg["alarm_sound"]
         self.box = Box(eng, int(cfg.get("cap") or 300), log_path)
         self.recent, self.held, self.chat = {}, 0, []
+        self.last_chat = time.time()
         self.voice = eng.pick(cfg.get("voice"), cfg.get("fallback_voice"))
         threading.Thread(target=self.morning_loop, daemon=True).start()
         threading.Thread(target=self.monitor_loop, daemon=True).start()
@@ -559,6 +939,33 @@ class Computer:
 
     def fmt(self, s):
         return str(s).replace("{captain}", str(self.cfg.get("captain") or "Commander"))
+
+    def config_view(self):
+        v = {k: self.cfg.get(k) for k in CONFIG_KEYS if k != "brain_gpu_layers"}
+        v["brain_gpu_layers"] = brain_layers(self.cfg)
+        v["voice"] = self.voice   # the voice she really speaks with (c:nicole falls back to k:af_nicole on a PC without the acted voice)
+        return v
+
+    def set_config(self, changes):
+        """the page's settings: checked (check_config), saved whole (save_config), live at once. Where the brain lives is
+        kept in config\\install.json beside the installer's own choice; everything else in config\\computer.json"""
+        if not isinstance(changes, dict) or not changes:
+            return {"refused": ["nothing to set"]}
+        good, bad = check_config(changes, self.eng.voices)
+        if bad:
+            return {"refused": bad}
+        to_cfg = {k: v for k, v in good.items() if k != "brain_gpu_layers"}
+        with CFG_LOCK:
+            diff = save_config(to_cfg) if to_cfg else {}
+            if "brain_gpu_layers" in good:
+                diff.update(save_config({"brain_gpu": good["brain_gpu_layers"] == 99}, INSTALL))
+                self.cfg["brain_gpu"] = good["brain_gpu_layers"] == 99
+            self.cfg.update(to_cfg)
+        if "voice" in to_cfg:
+            self.voice = self.eng.pick(to_cfg["voice"], self.cfg.get("fallback_voice"))
+        if good.get("alarm_sound") in ALARMS:
+            ALARM_DEFAULT["kind"] = good["alarm_sound"]
+        return {"saved": diff, "config": self.config_view()}
 
     def quiet_now(self):
         return in_window(datetime.datetime.now().strftime("%H:%M"), self.cfg.get("quiet"))
@@ -577,6 +984,8 @@ class Computer:
             if self.cfg.get("quiet_mode") == "hold":
                 self.held += 1
                 return {"queued": 0, "held": True}
+            if self.cfg.get("quiet_mode") == "silent":
+                return {"queued": 0, "why": "quiet hours"}
             whisper = True
         v = self.eng.pick(voice, self.voice) if voice else self.voice
         opts = style_opts(style)
@@ -590,7 +999,7 @@ class Computer:
         while True:
             try:
                 q = list(self.box.q.queue)
-                oldest = max([time.perf_counter() - item[2] for item in q], default=0.0)
+                oldest = max([time.perf_counter() - item[-1] for item in q], default=0.0)   # the time it came in is the last item
                 STATS["gpu"], STATS["ram"] = gpu_now(), ram_now()
                 st = diag_state(STATS["gpu"], STATS["ram"], recent_speed(), oldest, len(q), any(v.startswith("c:") for v in self.eng.voices))
                 STATS.update(st)
@@ -600,6 +1009,19 @@ class Computer:
                 if st["verdict"] in ("slow", "stuck") and last == "ready" and not self.quiet_now() and time.time() - STATS["warned_at"] > 600:
                     STATS["warned_at"] = time.time()
                     threading.Thread(target=self.warn_plain, daemon=True).start()
+                if brain_local(self.cfg):
+                    brain_idle = float(self.cfg.get("brain_idle_s") or 0)
+                    p = BRAIN["proc"]
+                    if brain_idle and time.time() - self.last_chat > brain_idle and p is not None and p.poll() is None:
+                        brain_sleep()   # no chat for brain_idle_s: the brain this computer started stops; the next chat wakes it
+                    elif STATS.get("brain_state") != "waking":
+                        STATS["brain_state"] = "awake" if brain_up() else "asleep"
+                else:
+                    STATS["brain_state"] = {"github": "online (GitHub Models)", "local": "not installed"}.get(self.cfg["brain"].get("mode"), "off")
+                idle_park = float(self.cfg.get("idle_park_s") or 0)
+                if (idle_park and self.eng.cbox is not None and not getattr(self.eng, "parked", False) and not q and not self.box.busy
+                        and time.time() - getattr(self.eng, "last_acted", time.time()) > idle_park):
+                    threading.Thread(target=self.eng.park, daemon=True).start()   # quiet for idle_park_s: her acted voice rests in RAM
                 if first and self.cfg.get("greet_on_start") and st["verdict"] in ("slow", "stuck", "plain") and not self.quiet_now():
                     self.announce("Starting up. " + st["plain"], "high")   # his ask: context-aware initiation, plain words
                 first = False
@@ -610,15 +1032,20 @@ class Computer:
 
     def warn_plain(self):
         """her plain Kokoro voice, straight to the speakers, not through the waiting queue"""
+        wid = next(LINE_IDS)
         try:
             if self.eng.kokoro is None:
                 return
+            act(wid, ts=now_iso(), state="speaking", started=now_iso(), source="warning", out="speakers", voice="k:af_nicole",
+                preview="Heads up, captain. The graphics card is too busy...", chars=137)
             s, sr = self.eng.kokoro.create("Heads up, captain. The graphics card is too busy, so my full voice is running slow. "
                                                "Close or lower a game, or some browser tabs, and I'll catch up.", voice="af_nicole", speed=1.0, lang="en-us")
             import numpy as np
             Player().play(np.asarray(s, dtype=np.float32), sr)
+            act(wid, state="spoken")
         except Exception as e:
             STATS["errors"].append("warning: " + repr(e)[:160])
+            act(wid, state="failed", error="warning: " + repr(e)[:120])
 
     def morning_loop(self):
         briefed = None
@@ -659,38 +1086,143 @@ class Computer:
 
 
 # ---------- the page ----------
-PAGE = """<!doctype html><meta charset="utf-8"><title>Ship's Computer</title>
-<style>body{font:15px system-ui,sans-serif;background:#161615;color:#e8e6df;max-width:760px;margin:24px auto;padding:0 16px}
-textarea,input,select,button{font:inherit;color:inherit;background:#1f1f1d;border:1px solid #55534a;border-radius:8px;padding:8px}
-textarea{width:100%;box-sizing:border-box;min-height:70px}.row{display:flex;gap:8px;margin:8px 0}button{cursor:pointer}
-#log{max-height:320px;overflow:auto;border:1px solid #55534a;border-radius:8px;padding:8px;font-size:13px}h1,h3{font-weight:500}</style>
-<h1>Ship's Computer</h1>
-<textarea id="t" placeholder="Type a line, Enter to speak it"></textarea>
-<div class="row"><select id="v"></select><button id="s">Speak</button><button id="k">Skip</button></div>
-<div id="diag" style="margin:10px 0 4px;padding:8px 10px;border:1px solid #55534a;border-radius:8px">checking how Nicole is doing...</div>
-<div class="row"><button id="rep">Copy diagnostic report</button></div>
-<div id="st">loading voices</div>
-<h3>Chat with the computer</h3><div id="log"></div>
-<div class="row"><input id="ci" style="flex:1" placeholder="Say something, Enter to send"><button id="cs">Send</button></div>
+PAGE = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ship's Computer</title><style>
+:root{color-scheme:dark}
+body{margin:0;padding:12px;background:#141412;color:#e8e6dc;font:14px/1.4 system-ui,"Segoe UI",sans-serif}
+textarea,select,button,input{font:inherit;color:inherit;background:#1f1f1d;border:1px solid #55534a;border-radius:8px;padding:8px}
+textarea{width:100%;box-sizing:border-box;height:84px;resize:vertical}.row{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;align-items:flex-end}
+select{flex:1;min-width:140px}button{cursor:pointer}button:hover{border-color:#8a877c}#st{margin-top:8px;color:#9c9a92;font-size:12px}
+.wrap{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;max-width:1400px;margin:0 auto}
+@media(min-width:960px){.wrap{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}
+.card{border:1px solid #55534a;border-radius:10px;padding:10px 12px;background:#181816;margin-bottom:12px}
+h3{margin:0 0 6px;font-weight:500;font-size:15px}.small{font-size:12px;color:#9c9a92}
+.meter{height:8px;background:#2a2a27;border-radius:4px;overflow:hidden;margin:2px 0 6px}.meter>i{display:block;height:100%;width:0;background:#4da6ff}
+.kv{display:grid;grid-template-columns:auto minmax(0,1fr);gap:3px 10px;font-size:13px;margin-top:4px}.kv b{font-weight:500;color:#c2c0b6}
+label.f{display:flex;flex-direction:column;gap:3px;flex:1;min-width:130px;font-size:12px;color:#9c9a92}label.f select{min-width:0;width:100%}
+table{width:100%;border-collapse:collapse;font-size:12px}td{padding:3px 4px;border-top:1px solid #2e2d29;vertical-align:top;overflow-wrap:anywhere}
+#acts{max-height:300px;overflow:auto}#acts td:nth-child(-n+3){white-space:nowrap}#log:empty{min-height:48px}</style></head><body><div class="wrap"><div>
+<div class="card"><h3>How Nicole is doing</h3><div id="conn" class="small">connecting...</div>
+<div id="diag" style="margin:6px 0 4px">checking how Nicole is doing...</div><div id="now" style="margin:4px 0 8px"></div>
+<div class="small">Graphics card memory: <span id="gpuT"></span></div><div class="meter"><i id="gpuM"></i></div>
+<div class="small">Memory (RAM): <span id="ramT"></span></div><div class="meter"><i id="ramM"></i></div>
+<div class="small">Pagefile (commit): <span id="pfT"></span></div><div class="meter"><i id="pfM"></i></div>
+<div class="kv"><b>Her voice</b><span id="voiceS"></span><b>Her brain</b><span id="brainS"></span><b>Saved lines</b><span id="cacheS"></span></div>
+<div class="row"><button id="rep">Copy diagnostic report</button></div></div>
+<div class="card"><h3>Your line</h3>
+<textarea id="t" placeholder="Type a line, Enter to speak (Shift+Enter for a new line)"></textarea>
+<div class="row"><select id="v"></select><button id="go">Speak</button><button id="sk">Skip</button></div>
+<div class="row"><label class="f">Whisper<select id="wh"><option value="off">off</option><option value="on">on</option><option value="quiet">in quiet hours</option></select></label>
+<label class="f">Mood<select id="mo"><option value="">none</option></select></label>
+<label class="f">Strength<select id="in"><option value="1">1, a touch</option><option value="2">2, every sentence</option><option value="3">3, all out</option></select></label></div>
+<div class="row"><label class="f">Pause after each sentence<select id="pa"><option value="0">none</option><option value="250">0.25 s</option><option value="500">0.5 s</option><option value="1000">1 s</option><option value="2000">2 s</option></select></label>
+<label class="f">Variety<select id="va"><option value="0.5">steady</option><option value="0" selected>her normal</option><option value="1.0">lively</option></select></label>
+<label class="f">Alarm before the line<select id="al"><option value="">none</option><option value="default">her alarm sound</option><option value="warm">warm</option><option value="deep">deep</option><option value="pulse">pulse</option><option value="bells">bells</option></select></label></div>
+<div class="row"><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="ca" style="width:auto"> Casual pace (longer pieces, fewer stops)</label></div>
+<div id="st">loading voices</div></div>
+<div class="card"><h3>Chat with Nicole</h3><div id="log" style="max-height:300px;overflow:auto;border:1px solid #55534a;border-radius:8px;padding:8px;font-size:13px"></div>
+<div class="row"><input id="ci" style="flex:1;font:inherit;color:inherit;background:#1f1f1d;border:1px solid #55534a;border-radius:8px;padding:8px" placeholder="Say something to Nicole, Enter to send"><button id="cs">Send</button></div>
+<div class="small" style="margin-top:6px">Her replies use the whisper and mood set above, at her casual pace.</div></div>
+</div><div>
+<div class="card"><h3>Activity: where each line is</h3><div id="acts" class="small">no lines yet</div></div>
+<div class="card"><h3>Settings <span class="small">saved in her config, live at once</span></h3>
+<div class="row"><label class="f">Her voice for notices and chat<select id="c_voice"></select></label></div>
+<div class="row"><label class="f">Quiet hours from<select id="c_qa"></select></label><label class="f">until<select id="c_qb"></select></label></div>
+<div class="row"><label class="f">In quiet hours, notices are<select id="c_quiet_mode"></select></label></div>
+<div class="row"><label class="f">Alarm sound<select id="c_alarm_sound"></select></label><button id="b_alarm">Test alarm</button></div>
+<div class="row"><label class="f">Repeat guard: the same notice not again within<select id="c_cooldown_s"></select></label></div>
+<div class="row"><label class="f">Her voice rests after<select id="c_idle_park_s"></select></label><label class="f">Her brain sleeps after<select id="c_brain_idle_s"></select></label></div>
+<div class="row"><label class="f">Her brain lives on<select id="c_brain_gpu_layers"></select></label><button id="b_brainrs">Restart her brain now</button></div>
+<div id="cst" class="small" style="margin-top:6px"></div></div>
+<div class="card"><h3>Controls</h3>
+<div class="row"><button data-a="park">Rest her voice now</button><button data-a="wake">Wake her voice now</button></div>
+<div class="row"><button data-a="brain_sleep">Put her brain to sleep</button><button data-a="brain_wake">Wake her brain</button></div>
+<div class="row"><button data-a="test_line">Test line</button><button data-a="cache_clear">Clear the line cache</button></div>
+<div id="kst" class="small" style="margin-top:6px"></div></div>
+</div></div>
 <script>
 const $=id=>document.getElementById(id), st=$('st');
-fetch('/voices').then(r=>r.json()).then(j=>{for(const v of j.voices){const o=document.createElement('option');o.value=o.textContent=v;if(v===j.voice)o.selected=true;$('v').appendChild(o)} st.textContent=j.voices.length+' voices'});
-async function post(p,b){const r=await fetch(p,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});return [r.ok,await r.json()]}
-async function say(){const t=$('t').value.trim(); if(!t)return; const [ok,j]=await post('/say',{voice:$('v').value,text:t}); st.textContent=ok?'speaking':'refused: '+(j.error||'')}
-async function diag(){try{const j=await (await fetch('/diag')).json();const c={ready:'#2aff8a',slow:'#ffb84d',stuck:'#ff4d4d',plain:'#4da6ff'}[j.verdict]||'#c2c0b6';
- const d=$('diag');d.textContent='';const b=document.createElement('b');b.style.color=c;b.textContent='\u25cf '+j.verdict+'  ';d.appendChild(b);d.appendChild(document.createTextNode(j.plain||''));
- if(j.minimum){const m=document.createElement('div');m.style.opacity='.75';m.textContent=j.minimum;d.appendChild(m)}}catch(e){$('diag').textContent='\u25cb the speak box is not answering'}}
-diag(); setInterval(diag,5000);
+const LS={get(k,d){try{const v=localStorage.getItem('nicole.'+k);return v===null?d:JSON.parse(v)}catch(e){return d}},set(k,v){try{localStorage.setItem('nicole.'+k,JSON.stringify(v))}catch(e){}}};
+async function post(url,body){const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});let j={};try{j=await r.json()}catch(e){}return {ok:r.ok,status:r.status,j}}
+const hms=iso=>iso?String(iso).slice(11,19):'';
+fetch('/voices').then(r=>r.json()).then(j=>{for(const v of j.voices){const o=document.createElement('option');o.value=o.textContent=v;$('v').appendChild(o)}$('v').value=j.default;st.textContent=j.voices.length+' voices'});
+const SR=['wh','mo','in','pa','va','al'];
+function restore(){for(const k of SR){const v=LS.get(k,null);if(v!==null)$(k).value=v}$('ca').checked=!!LS.get('ca',true)}
+for(const k of SR)$(k).addEventListener('change',()=>LS.set(k,$(k).value)); $('ca').addEventListener('change',()=>LS.set('ca',$('ca').checked));
+function style(){return {whisper:$('wh').value,mood:$('mo').value,intensity:+$('in').value,pause_ms:+$('pa').value,temperature:+$('va').value,casual:$('ca').checked,alarm:$('al').value}}
+async function say(){const text=$('t').value.trim(); if(!text){st.textContent='Type a line first';return}
+ const r=await fetch('/say',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.assign({voice:$('v').value,text},style()))});
+ const j=await r.json(); st.textContent=r.ok?('queued'+(j.id?' as line '+j.id:'')+', '+j.queued+' waiting'):('refused: '+(j.error||r.status)); if(r.ok)$('t').value=''; acts()}
+$('go').onclick=say; $('sk').onclick=()=>post('/skip',{}).then(()=>{st.textContent='skipped';acts()});
+$('t').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();say()}});
+let downSince=null;
+function meter(id,frac,warn){const m=$(id);frac=Math.max(0,Math.min(1,frac||0));m.style.width=(frac*100).toFixed(0)+'%';m.style.background=frac>=warn?'#ff4d4d':frac>=warn-0.1?'#ffb84d':'#4da6ff'}
+function dot(color,text){const c=$('conn');c.textContent='';const s=document.createElement('span');s.style.color=color;s.textContent='● ';c.appendChild(s);c.appendChild(document.createTextNode(text))}
+async function diag(){try{const j=await (await fetch('/diag')).json();downSince=null;
+ dot('#2aff8a','answering, '+hms(j.answered_at)+(j.quiet_now?' · quiet hours now':''));
+ const c={ready:'#2aff8a',slow:'#ffb84d',stuck:'#ff4d4d',plain:'#4da6ff'}[j.verdict]||'#c2c0b6';
+ const d=$('diag');d.textContent='';const b=document.createElement('b');b.style.color=c;b.textContent='● '+j.verdict+'  ';d.appendChild(b);d.appendChild(document.createTextNode(j.plain||''));
+ if(j.minimum){const m=document.createElement('div');m.className='small';m.textContent=j.minimum;d.appendChild(m)}
+ $('now').textContent=j.now||'';
+ const g=j.gpu||{}; if(g.vram_total_mb){$('gpuT').textContent=g.vram_used_mb+' of '+g.vram_total_mb+' MB used, '+g.busy_pct+'% busy';meter('gpuM',g.vram_used_mb/g.vram_total_mb,0.92)}else{$('gpuT').textContent=g.error||'no reading yet'}
+ const m=j.ram||{}; if(m.ram_total_gb){$('ramT').textContent=m.ram_used_pct+'% used, '+m.ram_free_gb+' of '+m.ram_total_gb+' GB free';meter('ramM',m.ram_used_pct/100,0.92);
+  $('pfT').textContent=m.commit_free_gb+' of '+m.commit_total_gb+' GB free';meter('pfM',1-m.commit_free_gb/m.commit_total_gb,0.92)}else{$('ramT').textContent=m.error||'no reading yet'}
+ const vs={awake:'awake',parked:'resting',waking:'waking'}[j.voice_state]||j.voice_state||'?';
+ $('voiceS').textContent=vs+(j.voice_state==='parked'&&j.parked_at?' since '+hms(j.parked_at):'')+(j.last_park_s!=null?' · last rest took '+j.last_park_s+' s':'')+(j.last_wake_s!=null?' · last wake took '+j.last_wake_s+' s':'');
+ $('brainS').textContent=(j.brain_state||'?')+', on the '+(j.brain_place==='card'?'graphics card':'processor')+(j.brain_state==='asleep'&&j.brain_slept_at?' · asleep since '+hms(j.brain_slept_at):'')+(j.last_brain_wake_s!=null?' · last wake took '+j.last_brain_wake_s+' s':'');
+ $('cacheS').textContent=j.cache_files+' lines, '+j.cache_mb+' of '+j.cache_cap_mb+' MB · '+j.cache_hits+' replays and '+j.cache_saves+' saves since she started';
+ }catch(e){if(!downSince)downSince=new Date();dot('#ff4d4d','the speak box is not answering, since '+downSince.toTimeString().slice(0,8));$('diag').textContent='○ the speak box is not answering'}}
+diag(); setInterval(diag,2000);
 $('rep').onclick=async()=>{const t=await (await fetch('/diag/report')).text();
  try{await navigator.clipboard.writeText(t);st.textContent='diagnostic report copied: paste it to whoever helps you'}
  catch(e){const a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();document.execCommand('copy');a.remove();st.textContent='diagnostic report copied'}};
-function line(w,t){const d=document.createElement('div');d.style.margin='4px 0';d.textContent=w+': '+t;$('log').appendChild(d);$('log').scrollTop=1e9}
-async function chat(){const m=$('ci').value.trim(); if(!m)return; line('You',m); $('ci').value=''; st.textContent='thinking';
- const [ok,j]=await post('/chat',{message:m}); if(ok){line('Computer',j.reply);st.textContent='speaking'} else st.textContent='refused: '+(j.error||'')}
-$('s').onclick=say; $('k').onclick=()=>post('/skip',{}); $('cs').onclick=chat;
-$('t').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();say()}});
-$('ci').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();chat()}});
-</script>"""
+const SC={waiting:'#ffb84d',speaking:'#4da6ff',spoken:'#2aff8a',skipped:'#9c9a92',dropped:'#ff9a4d',failed:'#ff4d4d'};
+const FROM={page:'you',chat:'chat',notice:'notice',warning:'warning',test:'test',line:'line'};
+async function acts(){try{const j=await (await fetch('/activity')).json();const box=$('acts');
+ if(!j.lines.length){box.textContent='no lines yet';return}
+ const t=document.createElement('table');
+ for(const a of j.lines){const tr=t.insertRow();
+  for(const c of [hms(a.ts),'#'+a.id,(FROM[a.source]||a.source||'')+' → '+(a.out||''),a.preview||''])tr.insertCell().textContent=c;
+  const s=tr.insertCell();const b=document.createElement('b');b.style.color=SC[a.state]||'#c2c0b6';b.textContent=a.state;s.appendChild(b);
+  let det='';if(a.first_audio_ms!=null)det+=' first sound '+(a.first_audio_ms/1000).toFixed(1)+' s';if(a.done_ms!=null)det+=', done '+(a.done_ms/1000).toFixed(1)+' s';if(a.error)det+=' · '+a.error;
+  if(det)s.appendChild(document.createTextNode(det))}
+ const sc=box.scrollTop;box.textContent='';box.appendChild(t);box.scrollTop=sc}catch(e){}}
+acts(); setInterval(acts,2000);
+const HH=[];for(let h=0;h<24;h++)for(const mm of ['00','30'])HH.push((h<10?'0':'')+h+':'+mm);
+function fill(id,pairs,cur){const s=$(id);s.textContent='';let hit=false;for(const [v,l] of pairs){const o=document.createElement('option');o.value=String(v);o.textContent=l;s.appendChild(o);if(String(v)===String(cur))hit=true}
+ if(!hit&&cur!==undefined&&cur!==null){const o=document.createElement('option');o.value=String(cur);o.textContent=cur+' (as set now)';s.appendChild(o)}s.value=String(cur)}
+const secs=list=>list.map(s=>[s,s===0?'never':s<60?s+' s':(s/60)+' min']);
+async function loadCfg(){try{const r=await fetch('/config');if(!r.ok){$('cst').textContent='settings did not load';return}
+ const j=await r.json(),C=j.config,ch=j.choices;
+ fill('c_voice',ch.voice.map(v=>[v,v]),C.voice);
+ const q=C.quiet||null,QH=[['off','off']].concat(HH.map(h=>[h,h]));fill('c_qa',QH,q?q[0]:'off');fill('c_qb',QH,q?q[1]:'off');
+ fill('c_quiet_mode',[['hold','held for the morning brief'],['whisper','whispered'],['silent','kept silent']],C.quiet_mode||'hold');
+ fill('c_alarm_sound',ch.alarm_sound.map(a=>[a,a]),C.alarm_sound||'warm');
+ fill('c_cooldown_s',[[0,'off'],[30,'30 s'],[120,'2 min'],[300,'5 min'],[600,'10 min']],C.cooldown_s==null?120:C.cooldown_s);
+ fill('c_idle_park_s',secs([60,300,1800,0]),C.idle_park_s==null?1800:C.idle_park_s);
+ fill('c_brain_idle_s',secs([60,300,1800,0]),C.brain_idle_s==null?1800:C.brain_idle_s);
+ fill('c_brain_gpu_layers',[[0,'the processor (slower, no card)'],[99,'the graphics card (faster, ~2.5 GB)']],C.brain_gpu_layers==null?0:C.brain_gpu_layers);
+ for(const mo of ch.moods){const o=document.createElement('option');o.value=o.textContent=mo;$('mo').appendChild(o)}
+ }catch(e){$('cst').textContent='settings did not load: '+e}finally{restore()}}
+const NUM=['cooldown_s','idle_park_s','brain_idle_s','brain_gpu_layers'];
+async function saveCfg(set){const r=await post('/config',{set});
+ if(r.ok){const s=r.j.saved||{},k=Object.keys(s);$('cst').textContent=k.length?('saved: '+k.map(x=>x+' '+JSON.stringify(s[x][0])+' → '+JSON.stringify(s[x][1])).join(', ')):'no change';diag()}
+ else{$('cst').textContent='not saved: '+(r.j.refused?('refused: '+r.j.refused.join(', ')):(r.j.error||r.status))}}
+for(const k of ['voice','quiet_mode','alarm_sound','cooldown_s','idle_park_s','brain_idle_s','brain_gpu_layers'])$('c_'+k).addEventListener('change',()=>{const v=$('c_'+k).value;saveCfg({[k]:NUM.includes(k)?+v:v})});
+function quietSave(){const a=$('c_qa').value,b=$('c_qb').value;if(a==='off'&&b==='off')saveCfg({quiet:'off'});else if(a==='off'||b==='off')$('cst').textContent='pick both times, or set both to off';else if(a===b)$('cst').textContent='the two times must differ';else saveCfg({quiet:[a,b]})}
+$('c_qa').addEventListener('change',quietSave);$('c_qb').addEventListener('change',quietSave);
+loadCfg();
+async function ctl(a,out){if(a==='cache_clear'&&!confirm('Clear all saved lines from the cache? She makes them again as she speaks.'))return;
+ out.textContent='working...';const r=await post('/control',{action:a}),j=r.j;
+ out.textContent=(j.done||j.error||'done')+(j.took_s!=null?' ('+j.took_s+' s)':'')+(j.id?' (line '+j.id+')':'');diag();acts()}
+for(const b of document.querySelectorAll('button[data-a]'))b.onclick=()=>ctl(b.dataset.a,$('kst'));
+$('b_alarm').onclick=()=>ctl('test_alarm',$('cst'));$('b_brainrs').onclick=()=>ctl('brain_restart',$('cst'));
+function line(who,t){const d=document.createElement('div');d.style.margin='4px 0';d.textContent=who+': '+t;$('log').appendChild(d);$('log').scrollTop=1e9}
+async function chat(){const m=$('ci').value.trim(); if(!m){st.textContent='Type something first';return} line('You',m); $('ci').value=''; st.textContent='Nicole is thinking (her brain wakes first if it was asleep)';
+ const s=style();const r=await fetch('/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:m,whisper:s.whisper,mood:s.mood,intensity:s.intensity})}); const j=await r.json();
+ if(r.ok){line('Nicole',j.reply); st.textContent='Nicole is speaking'} else {st.textContent='refused: '+(j.error||r.status)}; acts()}
+$('cs').onclick=chat; $('ci').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();chat()}});
+</script></body></html>"""
 
 
 def quit_now():
@@ -745,9 +1277,18 @@ def serve(computer, port):
                 self.end_headers()
                 self.wfile.write(data)
             elif self.path == "/voices":
-                self.reply(200, {"voices": sorted(computer.eng.voices), "voice": computer.voice})
+                self.reply(200, {"voices": sorted(computer.eng.voices), "voice": computer.voice, "default": computer.voice})
             elif self.path == "/diag":
-                self.reply(200, {k: (list(v) if isinstance(v, collections.deque) else v) for k, v in STATS.items()})
+                d = {k: (list(v) if isinstance(v, collections.deque) else v) for k, v in STATS.items()}
+                d.update(diag_extra(computer))
+                self.reply(200, d)
+            elif self.path == "/activity":
+                with ACT_LOCK:
+                    lines = [dict(r) for r in reversed(ACTIVITY.values())][:20]
+                self.reply(200, {"lines": lines})
+            elif self.path == "/config":
+                self.reply(200, {"config": computer.config_view(), "choices": {"voice": sorted(computer.eng.voices), "quiet_mode": ["hold", "whisper", "silent"],
+                                                                                "alarm_sound": list(ALARMS), "moods": sorted(MOODS - {"whispering"})}})
             elif self.path == "/diag/report":
                 data = report_text(computer).encode("utf-8")
                 self.send_response(200); self.send_header("Content-Type", "text/plain; charset=utf-8")
@@ -775,23 +1316,33 @@ def serve(computer, port):
                 self.reply(200, computer.announce(str(body.get("text", "")), str(body.get("priority", "normal")), str(body.get("voice") or "") or None,
                                                   body.get("pace") == "casual", body))
             elif self.path == "/say":
-                v = computer.eng.pick(str(body.get("voice") or ""), computer.voice)
-                self.reply(200, {"queued": computer.box.say(v, str(body.get("text", "")), casual=body.get("pace") != "steady"), "voice": v})
+                v, text, whisper, casual, opts = page_line(body, computer)   # the page's style row; with none, the old line
+                self.reply(200, {"queued": computer.box.say(v, text, whisper=whisper, casual=casual, opts=opts), "id": opts.get("id"), "voice": v})
             elif self.path == "/chat":
                 msg = str(body.get("message", "")).strip()[:1000]
                 if not msg:
                     self.reply(400, {"error": "empty"})
                     return
+                computer.last_chat = time.time()
+                if brain_local(computer.cfg) and not brain_up():   # asleep after brain_idle_s: woken for this message
+                    brain_wake(computer.cfg)
                 try:
                     reply = computer.ask_brain(msg)
                 except Exception as e:
                     self.reply(502, {"error": "the brain is not answering: " + repr(e)[:160]})
                     return
-                computer.box.say(computer.voice, reply, casual=True)
+                spoken = style_text(reply, body.get("mood"), body.get("intensity"))   # the page's whisper and mood
+                w = str(body.get("whisper") or "off")
+                computer.box.say(computer.voice, spoken, whisper=w == "on" or (w == "quiet" and computer.quiet_now()), casual=True, opts={"source": "chat"})
                 self.reply(200, {"reply": reply, "voice": computer.voice})
             elif self.path == "/skip":
                 computer.box.player.skip.set()
                 self.reply(200, {"skipped": True})
+            elif self.path == "/config":
+                r = computer.set_config(body.get("set"))
+                self.reply(400 if "refused" in r else 200, r)
+            elif self.path == "/control":
+                self.reply(200, control(str(body.get("action", "")), computer))
             elif self.path == "/quit":
                 self.reply(200, {"stopping": True})
                 threading.Timer(0.3, quit_now).start()
@@ -816,8 +1367,14 @@ def main(argv=None):
         exit_with(a.exit_with)
     cfg = load_cfg()
     os.makedirs(LOGS, exist_ok=True)
+    try:   # she is idle most of the time, so Above Normal costs nothing then, and she comes first when she speaks
+        ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x00008000)
+    except Exception:
+        pass
     eng = Engines(cpu=a.cpu or cfg.get("mode") == "cpu")
     print("engines", json.dumps(eng.info), flush=True)
+    if eng.cbox is None:
+        STATS["voice_state"] = "plain voice only"
     if not eng.voices:
         print("no voices: the models are missing; run INSTALL.bat", flush=True)
         return 1

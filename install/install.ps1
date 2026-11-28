@@ -12,11 +12,15 @@ Options (after INSTALL.bat, e.g.  INSTALL.bat -Brain github):
   -NoStart                  do not start the ship's computer at the end
   -NoHome                   leave %LOCALAPPDATA%\ZW-ShipsComputer alone (for test installs)
   -DryRun                   show the plan and the space it needs, change nothing
+  -VoicePlay ask|yes|no     her voice-play library, an opt-in (ask: the installer asks, No by default)
+  -SeedStash ask|yes|no     the Seed Stash, an opt-in, once it ships in the kit (ask: as above)
 Made by Rook and Claudia, 2026. MIT licence.
 #>
 param(
   [ValidateSet('auto', 'gpu', 'cpu')][string]$Mode = 'auto',
   [ValidateSet('local', 'github', 'none')][string]$Brain = 'local',
+  [ValidateSet('ask', 'yes', 'no')][string]$VoicePlay = 'ask',
+  [ValidateSet('ask', 'yes', 'no')][string]$SeedStash = 'ask',
   [string]$ModelSource = '',
   [switch]$NoPlugin,
   [switch]$NoStart,
@@ -147,6 +151,21 @@ $brainGpuWord = 'no'; if ($BrainGpu) { $brainGpuWord = 'yes' }
 if ($LASTEXITCODE -ne 0) { Fail 'writing config\install.json' }
 & $py (Join-Path $Kit 'app\ships_computer.py') --selftest
 if ($LASTEXITCODE -ne 0) { Fail 'the selftest' }
+
+# 5b. the opt-ins: each off unless chosen (her page's Opt-ins card and OPT-INS.bat change them later)
+function Ask-OptIn([string]$what, [string]$given) {
+  if ($given -eq 'yes') { return $true }
+  if ($given -eq 'no') { return $false }
+  Say "Opt-in: $what. It is off unless you choose it; we recommend trying her plain first, then adding one at a time."
+  $a = Read-Host 'Turn it on now? [y/N]'
+  return ($a -match '^(y|yes)$')
+}
+$on = 'off'; if (Ask-OptIn 'her voice-play library (the sound palette, the performer and the Sound lab)' $VoicePlay) { $on = 'on' }
+& $py (Join-Path $Kit 'app\optin.py') voice_play $on
+if (Test-Path -LiteralPath (Join-Path $Kit 'nicole\seed-stash\START.md')) {
+  $on = 'off'; if (Ask-OptIn 'the Seed Stash (a starter for small local models)' $SeedStash) { $on = 'on' }
+  & $py (Join-Path $Kit 'app\optin.py') seed_stash $on
+} else { Say 'The Seed Stash opt-in comes in a later version of the kit (then: OPT-INS.bat).' }
 
 # 6. GitHub brain: the token, stored for this Windows user only (DPAPI)
 $home2 = Join-Path $env:LOCALAPPDATA 'ZW-ShipsComputer'

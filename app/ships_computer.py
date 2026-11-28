@@ -8,6 +8,10 @@ Everything runs on this PC and listens on 127.0.0.1 only.
   POST /say         {"text": "...", "voice": optional}                                    no chime
   POST /chat        {"message": "..."}                       the brain answers, the voice speaks the answer
   POST /skip        stops the line being spoken
+  POST /request     {"request": "...", "from": "a chat"}   she says it in her own words, under the notice rules
+  POST /pause, /resume   hold her voice at the very point, then carry on      POST /say_rest {"id": n}   the rest of a stopped line
+  GET  /clip/<id>.wav    her line again, for the page's ▶ (memory only)     GET/POST /page   the page's choices (Keep on disk: all)
+  GET  /palette, POST /lab, /lab/try   the Sound lab (the voice-play opt-in)
   GET  /diag        how she's doing, in plain words and numbers      GET /diag/report   the same, to copy and send
   GET  /activity    the last 20 lines and where each one is
   GET  /config      her settings    POST /config {"set": {...}}   checked, saved to config\\computer.json, live at once
@@ -28,6 +32,8 @@ Made by Rook and Claudia, 2026.
 import argparse, collections, ctypes, datetime, glob, hashlib, http.server, itertools, json, os, queue, random, re, subprocess, sys, threading, time, urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import nicole_core as core   # her brain helpers, the text side: app\\nicole_core.py
 os.environ.update(HF_HUB_DISABLE_TELEMETRY="1", HF_HUB_OFFLINE="1", DO_NOT_TRACK="1")
 MODELS = os.path.join(ROOT, "models")
 KMODEL = os.path.join(MODELS, "kokoro", "kokoro-v1.0.onnx")
@@ -53,9 +59,16 @@ STATS = {"recent": collections.deque(maxlen=12), "gpu": {}, "ram": {}, "verdict"
          "brain_state": "unknown", "last_brain_wake_s": None, "brain_slept_at": None}
 ACTIVITY = collections.OrderedDict()     # the last 40 lines and where each one is (the page's Activity list)
 ACT_LOCK, CFG_LOCK = threading.Lock(), threading.Lock()
+HOLD_MAX_S = 300                         # a pause from the page lasts five minutes at most, then she carries on by herself
+COMPUTER_CFG = CFG
+HISTORY_DIR = os.path.join(LOGS, "history")              # «Keep on disk» (off by default): her lines and chat, one file a day
+PAGE_CFG = os.path.join(ROOT, "config", "page.json")     # the page's own choices, with «Keep on disk: all»
+PAGE_KEYS = ("wh", "mo", "in", "pa", "va", "al", "ca", "o")
+CLIPS = collections.OrderedDict()   # the audio of her last 40 lines, for the ▶ on her page; memory only, never a file
 LLAMA = os.path.join(ROOT, "runtime", "llama", "llama-server.exe")
 GGUF = os.path.join(MODELS, "brain", "Dolphin3.0-Llama3.2-3B-Q4_K_M.gguf")
 PIDF = os.path.join(ROOT, "runtime", "brain.pid")
+BRAIN_PORT = [8081]                     # her local brain's port, from the brain url in config (8081 unless it says otherwise)
 BRAIN = {"proc": None}                   # the brain this computer started; only that one is ever stopped
 DEFAULTS = {
     "captain": "Commander",
@@ -71,6 +84,10 @@ DEFAULTS = {
     "brain_idle_s": 300,        # the local brain stops after this many seconds without a chat (0 = never); the next chat wakes it
     "brain_on_start": False,    # true: start.py starts the brain at once, as before; false: it wakes on the first chat
     "cap": 300,
+    "reply_tokens": 150,        # her replies: 100 short, 150 medium, 300 long (a performance gets 1.6 times that)
+    "delivery": "off",          # sounds she adds on her own (the voice-play opt-in): off, a little, a lot
+    "keep_on_disk": "off",      # off (memory only), history (her lines and chat to logs\\history), all (and the page's choices)
+    "optins": {"voice_play": False, "seed_stash": False},   # off unless chosen: at install, by OPT-INS.bat or on her page
     "persona": ("You are Nicole, the ship's computer: warm, witty, a little cheeky and playful, and fond of {captain}. "
                 "You speak out loud, so answer in one to three short sentences of plain speech, with no lists, no emoji "
                 "and no markdown. You may use a laugh or a chuckle written as [laugh] or [chuckle] now and then. "
@@ -260,6 +277,22 @@ def selftest():
     ok &= e.park() is not None and e.cbox.t3.dev == "cpu" and e.conds["x"].dev == "cpu" and e.parked and STATS["voice_state"] == "parked"
     ok &= e.park() is None and e.wake() is not None and e.cbox.ve.dev == "cuda" and not e.parked and STATS["voice_state"] == "awake"
     STATS.clear(); STATS.update(keep)
+    import numpy as np
+    ok &= check_config({"optins": {"voice_play": True}}, set()) == ({"optins": {"voice_play": True}}, [])
+    ok &= check_config({"optins": {"nope": True}}, set())[1] == ["optins"] and check_config({"optins": {"voice_play": "yes"}}, set())[1] == ["optins"]
+    ok &= check_config({"keep_on_disk": "all", "reply_tokens": 300, "delivery": "a lot"}, set())[1] == []
+    ok &= core.optins(DEFAULTS) == {"voice_play": False, "seed_stash": False} and DEFAULTS["keep_on_disk"] == "off"
+    ok &= keep_write("lines", {"x": 1}, mode="off") is None and page_clean({"wh": "on", "ca": 1, "zz": "x"}) == {"wh": "on", "ca": True}
+    ACTIVITY[-3] = {"id": -3, "voice": "k:af_nicole", "whisper": True, "pieces": [{"text": "A.", "state": "done"}, {"text": "B.", "state": "stopped"},
+                                                                                  {"text": "C.", "state": "waiting"}]}
+    ok &= rest_of(-3) == {"voice": "k:af_nicole", "whisper": True, "text": "B. C.", "from_piece": 2}
+    piece(-3, 1, state="done"); piece(-3, 2, state="done")
+    ok &= rest_of(-3) is None and rest_of(-99) is None
+    ACTIVITY.pop(-3, None)
+    clip_keep(-4, [(np.zeros(240, np.float32), 24000)])
+    ok &= CLIPS.pop(-4, b"")[:4] == b"RIFF"
+    ok &= "Rook" not in PAGE and "G:\\" not in PAGE and 'id="labcard"' in PAGE and 'id="op_seed_stash"' in PAGE and 'id="pz"' in PAGE
+    ok &= brain_port({"brain": {"url": "http://127.0.0.1:8082/v1/chat/completions"}}) == 8082 and brain_port(DEFAULTS) == 8081 and brain_port({}) == 8081
     print("selftest:", "PASS" if ok else "FAIL")
     return 0 if ok else 1
 
@@ -404,7 +437,8 @@ def report_text(computer):
 
 
 # ---------- the page: the tracker, the Now line, the settings, the buttons ----------
-CONFIG_KEYS = ("voice", "quiet", "quiet_mode", "alarm_sound", "cooldown_s", "idle_park_s", "brain_idle_s", "brain_gpu_layers")
+CONFIG_KEYS = ("voice", "quiet", "quiet_mode", "alarm_sound", "cooldown_s", "idle_park_s", "brain_idle_s", "brain_gpu_layers", "reply_tokens",
+               "delivery", "keep_on_disk", "optins")
 
 
 def now_iso():
@@ -427,6 +461,106 @@ def act(line_id, **kw):
         ACTIVITY.setdefault(line_id, {"id": line_id}).update(kw)
         while len(ACTIVITY) > 40:
             ACTIVITY.popitem(last=False)
+    if kw.get("state") in ("spoken", "skipped", "failed", "dropped"):
+        keep_line(line_id)   # «Keep on disk» (off by default): a finished line goes to her history files too
+
+
+def keep_mode():
+    """the opt-in «Keep on disk» (28 Nov 2026): off (the default), history, or all; always off in a selftest run"""
+    if "--selftest" in sys.argv:
+        return "off"
+    try:
+        return str(json.load(open(COMPUTER_CFG, encoding="utf-8")).get("keep_on_disk") or "off")
+    except (OSError, ValueError):
+        return "off"
+
+
+def keep_write(kind, obj, mode=None, folder=None):
+    """one line of her history into <folder>/<kind>-<date>.jsonl when the opt-in says so; None when it is off (selftested)"""
+    mode = mode or keep_mode()
+    if mode not in ("history", "all"):
+        return None
+    folder = folder or HISTORY_DIR
+    os.makedirs(folder, exist_ok=True)
+    p = os.path.join(folder, f"{kind}-{datetime.date.today().isoformat()}.jsonl")
+    with open(p, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    return p
+
+
+def keep_line(line_id):
+    with ACT_LOCK:
+        rec = dict(ACTIVITY.get(line_id) or {})
+    if rec:
+        try:
+            keep_write("lines", {k: rec.get(k) for k in ("id", "ts", "source", "out", "voice", "state", "text", "preview", "error", "first_audio_ms", "done_ms")})
+        except OSError:
+            pass
+
+
+def keep_chat(msg, reply, line_id=None):
+    try:
+        keep_write("chat", {"ts": now_iso(), "captain": msg, "nicole": reply, "line": line_id})
+    except OSError:
+        pass
+
+
+def page_clean(d):
+    """the page's own choices: the known keys only, short values (pure; selftested)"""
+    out = {}
+    for k, v in (d or {}).items() if isinstance(d, dict) else []:
+        if k == "ca":
+            out[k] = bool(v)
+        elif k in PAGE_KEYS and isinstance(v, (str, int, float)) and len(str(v)) <= 40:
+            out[k] = str(v)
+    return out
+
+
+def piece(line_id, i, **kw):
+    """one piece of a line moves on: waiting, making, made, playing, done (for the page, word for word)"""
+    with ACT_LOCK:
+        rec = ACTIVITY.get(line_id)
+        if rec and i < len(rec.get("pieces") or []):
+            rec["pieces"][i].update(kw)
+
+
+def clip_keep(line_id, played, cap=40):
+    """her line's audio, its voice pieces joined, kept as a WAV in memory; the oldest falls off past cap (selftested)"""
+    import io
+    import numpy as np
+    import soundfile as sf
+    if line_id is None or not played:
+        return
+    sr = played[0][1]
+    a = np.concatenate([np.asarray(p[0], dtype=np.float32) for p in played if p[1] == sr])
+    buf = io.BytesIO()
+    sf.write(buf, a, sr, format="WAV", subtype="PCM_16")
+    with ACT_LOCK:
+        CLIPS[line_id] = buf.getvalue()
+        while len(CLIPS) > cap:
+            CLIPS.popitem(last=False)
+
+
+def rest_of(line_id):
+    """the words of a line she never finished, from the piece where she stopped, for the page's «rest» button; a whispered
+    line stays whispered; None when the line is unknown or was said whole (pure; selftested)"""
+    with ACT_LOCK:
+        rec = ACTIVITY.get(line_id)
+        if not rec:
+            return None
+        ps = rec.get("pieces") or []
+        i = next((k for k, p in enumerate(ps) if p.get("state") != "done"), None)
+        if i is None:
+            return None
+        return {"voice": rec.get("voice"), "whisper": bool(rec.get("whisper")), "text": " ".join(str(p.get("text", "")) for p in ps[i:]).strip(),
+                "from_piece": i + 1}
+
+
+def paused_now(computer=None, box=None):
+    """true while the page's Pause holds her voice on the speakers (or the one box there is)"""
+    b = computer.box if computer is not None else box
+    hold = getattr(getattr(b, "player", None), "hold", None)
+    return bool(hold is not None and hold.is_set())
 
 
 def now_line(computer=None):
@@ -496,6 +630,14 @@ def check_config(changes, voices):
                 good[k] = int(v)
             elif k in ("idle_park_s", "brain_idle_s") and 0 <= int(v) <= 86400:
                 good[k] = int(v)
+            elif k == "delivery" and v in ("off", "a little", "a lot"):
+                good[k] = v
+            elif k == "keep_on_disk" and v in ("off", "history", "all"):
+                good[k] = v
+            elif k == "reply_tokens" and int(v) in (100, 150, 300):
+                good[k] = int(v)
+            elif k == "optins" and isinstance(v, dict) and v and all(n in core.OPTINS and isinstance(b, bool) for n, b in v.items()):
+                good[k] = dict(v)
             elif k == "brain_gpu_layers" and int(v) in (0, 99):
                 good[k] = int(v)
             else:
@@ -553,9 +695,15 @@ def brain_local(cfg):
     return cfg["brain"].get("mode") == "local" and os.path.exists(LLAMA) and os.path.exists(GGUF)
 
 
+def brain_port(cfg):
+    """the local brain's port, read from its url in config (a PC with something else on 8081 moves her there); 8081 by default"""
+    m = re.match(r"^https?://(?:127\.0\.0\.1|localhost):(\d{2,5})/", str((cfg.get("brain") or {}).get("url") or ""))
+    return int(m.group(1)) if m and 1024 <= int(m.group(1)) <= 65535 else 8081
+
+
 def brain_up(timeout=1.0):
     try:
-        return json.loads(urllib.request.urlopen("http://127.0.0.1:8081/health", timeout=timeout).read()).get("status") == "ok"
+        return json.loads(urllib.request.urlopen(f"http://127.0.0.1:{BRAIN_PORT[0]}/health", timeout=timeout).read()).get("status") == "ok"
     except Exception:
         return False
 
@@ -571,7 +719,7 @@ def brain_start(cfg):
         return p
     os.makedirs(LOGS, exist_ok=True)
     log = open(os.path.join(LOGS, "brain.log"), "a", encoding="utf-8")
-    p = subprocess.Popen([LLAMA, "-m", GGUF, "--host", "127.0.0.1", "--port", "8081", "-c", "4096", "-ngl", str(brain_layers(cfg))],
+    p = subprocess.Popen([LLAMA, "-m", GGUF, "--host", "127.0.0.1", "--port", str(BRAIN_PORT[0]), "-c", "4096", "-ngl", str(brain_layers(cfg))],
                          stdout=log, stderr=log, creationflags=0x08000000)
     BRAIN["proc"] = p
     try:
@@ -771,6 +919,7 @@ class Player:
     def __init__(self):
         import sounddevice as sd
         self.sd, self.skip = sd, threading.Event()
+        self.hold, self.hold_at = threading.Event(), 0.0   # the page's Pause: she waits at the very point, and carries on from it
 
     def play(self, samples, sr, ceiling=0.707):
         import numpy as np
@@ -780,6 +929,13 @@ class Player:
         with self.sd.OutputStream(samplerate=sr, channels=1, dtype="float32") as st:
             step = int(sr * 0.1)
             for i in range(0, len(samples), step):
+                if self.skip.is_set():
+                    return
+                while self.hold.is_set() and not self.skip.is_set():   # paused from the page: silence, and her place kept
+                    if time.time() - self.hold_at > HOLD_MAX_S:
+                        self.hold.clear()   # never stuck: after five minutes she carries on by herself
+                        break
+                    st.write(np.zeros((step, 1), np.float32))
                 if self.skip.is_set():
                     return
                 st.write(np.ascontiguousarray(samples[i:i + step]).reshape(-1, 1))
@@ -840,13 +996,13 @@ class Box:
         threading.Thread(target=self.worker, daemon=True).start()
 
     def say(self, voice, text, chime=False, whisper=False, casual=False, opts=None):
-        t = clean(text, self.cap)
+        t = clean(text, core.line_cap(opts, self.cap))   # a chat reply carries its own cap
         if t and voice:
             opts = opts if opts is not None else {}
             opts["id"] = next(LINE_IDS)
             words = untag(t)
             act(opts["id"], ts=now_iso(), state="waiting", source=opts.get("source") or opts.get("kind") or "line", out="speakers",
-                voice=voice, preview=words[:50] + ("..." if len(words) > 50 else ""), chars=len(t))
+                voice=voice, whisper=bool(whisper), preview=words[:50] + ("..." if len(words) > 50 else ""), chars=len(t))
             self.q.put((voice, t, chime, whisper, casual, opts, time.perf_counter()))
         return self.q.qsize()
 
@@ -865,18 +1021,23 @@ class Box:
             act(opts.get("id"), state="speaking", started=now_iso(), waited_ms=round(waited * 1000))
             self.player.skip.clear()
             parts, chunks = (casual_chunks(text) if casual else sentences(text)), queue.Queue(maxsize=2)
+            act(opts.get("id"), text=text, pieces=[{"text": p, "state": "waiting"} for p in parts])   # word for word, for the page
+            played = []
             rec = {"ts": datetime.datetime.now().astimezone().isoformat(timespec="seconds"), "voice": voice,
                    "chars": len(text), "sentences": len(parts), "whisper": whisper, "synth_ms": [], "id": opts.get("id")}
+            rec.update({k: opts[k] for k in ("ran_long", "tokens") if k in opts})   # her brain's run, never her words
 
             def produce():
                 try:
-                    for s in parts:
+                    for pi, s in enumerate(parts):
                         if self.player.skip.is_set():
                             break
+                        piece(opts.get("id"), pi, state="making")
                         t0 = time.perf_counter()
                         a, sr = cached_synth(self.eng, voice, s, whisper, opts.get("temperature"))
                         rec["synth_ms"].append(round((time.perf_counter() - t0) * 1000))
-                        chunks.put((a, sr))
+                        piece(opts.get("id"), pi, state="made", synth_ms=rec["synth_ms"][-1])
+                        chunks.put((a, sr, pi))
                 except Exception as e:
                     rec["error"] = repr(e)[:160]
                 chunks.put(None)
@@ -894,7 +1055,10 @@ class Box:
                             self.player.play(*self.chime)
                         rec["first_audio_ms"] = round((time.perf_counter() - t_in) * 1000)
                         first = False
-                    self.player.play(*c)
+                    piece(opts.get("id"), c[2], state="playing")
+                    self.player.play(c[0], c[1])
+                    played.append(c[:2])
+                    piece(opts.get("id"), c[2], state="stopped" if self.player.skip.is_set() else "done")   # a skipped piece is not «done»: «rest» starts there
                     if opts.get("pause_ms"):
                         import numpy as np
                         self.player.play(np.zeros(int(c[1] * opts["pause_ms"] / 1000), np.float32), c[1])   # the extra pause after each sentence
@@ -907,6 +1071,8 @@ class Box:
                 fh.write(json.dumps(rec) + "\n")
             print("spoke", json.dumps(rec), flush=True)
             SPOKEN.append({k: rec.get(k) for k in ("id", "ts", "voice", "chars", "done_ms", "skipped", "error")})
+            if played:
+                clip_keep(opts.get("id"), played)   # for the page's ▶: memory only
             act(opts.get("id"), state="failed" if rec.get("error") else "skipped" if rec.get("skipped") else "spoken",
                 first_audio_ms=rec.get("first_audio_ms"), done_ms=rec.get("done_ms"), error=rec.get("error"), synth_ms=rec.get("synth_ms"))
             if voice.startswith("c:"):
@@ -926,6 +1092,7 @@ class Box:
 class Computer:
     def __init__(self, eng, cfg, log_path):
         self.eng, self.cfg = eng, cfg
+        BRAIN_PORT[0] = brain_port(cfg)
         if cfg.get("alarm_sound") in ALARMS:
             ALARM_DEFAULT["kind"] = cfg["alarm_sound"]
         self.box = Box(eng, int(cfg.get("cap") or 300), log_path)
@@ -954,6 +1121,8 @@ class Computer:
         good, bad = check_config(changes, self.eng.voices)
         if bad:
             return {"refused": bad}
+        if "optins" in good:   # one switch at a time: the others stay as they are
+            good["optins"] = dict(self.cfg.get("optins") or {}, **good["optins"])
         to_cfg = {k: v for k, v in good.items() if k != "brain_gpu_layers"}
         with CFG_LOCK:
             diff = save_config(to_cfg) if to_cfg else {}
@@ -972,7 +1141,7 @@ class Computer:
 
     def announce(self, text, priority="normal", voice=None, casual=False, style=None):
         style = style or {}
-        text = clean(style_text(self.fmt(text), style.get("mood"), style.get("intensity")), int(self.cfg.get("cap") or 300))
+        text = clean(style_text(self.fmt(text), style.get("mood"), style.get("intensity")), core.line_cap(style, int(self.cfg.get("cap") or 300)))
         if not text:
             return {"queued": 0, "why": "empty"}
         now, key = time.time(), text.lower()
@@ -990,6 +1159,7 @@ class Computer:
         v = self.eng.pick(voice, self.voice) if voice else self.voice
         opts = style_opts(style)
         opts["kind"] = "notice"
+        opts.update({k: style[k] for k in ("cap", "source") if k in style})   # a chat's request keeps its own cap
         return {"queued": self.box.say(v, text, chime=True, whisper=whisper, casual=casual, opts=opts), "id": opts.get("id"), "voice": v, "whisper": whisper}
 
     def monitor_loop(self):
@@ -1056,6 +1226,54 @@ class Computer:
                 briefed, n, self.held = today, self.held, 0
                 self.announce(f"Good morning, {{captain}}. [happy] Quiet hours are over. {n} notice{'s' if n != 1 else ''} came in while you slept.")
 
+    def brain_call(self, messages, max_tokens):
+        """one call to her brain, local or GitHub as config\\install.json says: (text, finish reason, completion tokens)"""
+        b = self.cfg["brain"]
+        if b.get("mode") == "github":
+            tok = github_token()
+            if not tok:
+                raise RuntimeError("no GitHub token yet: run SET-GITHUB-TOKEN.bat")
+            url, model = b["github_url"], b["github_model"]
+            headers = {"Content-Type": "application/json", "Accept": "application/vnd.github+json",
+                       "Authorization": "Bearer " + tok, "X-GitHub-Api-Version": "2022-11-28"}
+        elif b.get("mode") == "local":
+            url, model, headers = b["url"], b.get("model") or "local", {"Content-Type": "application/json"}
+        else:
+            raise RuntimeError("the brain is off (brain mode none in config\\install.json)")
+        body = {"model": model, "messages": messages, "max_tokens": int(max_tokens), "temperature": float(b.get("temperature") or 0.9)}
+        if b.get("mode") == "local":
+            body["repeat_penalty"] = 1.15   # against the loops a 3B brain falls into
+        req = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers)
+        j = json.loads(urllib.request.urlopen(req, timeout=90).read())
+        c = j["choices"][0]
+        return str(c["message"]["content"]).strip(), c.get("finish_reason"), (j.get("usage") or {}).get("completion_tokens")
+
+    def turn(self, msg, from_page=True):
+        """one turn with her brain through nicole_core: her seed, the box's action, the check, and the performer when voice
+        play is opted in; config brain_helpers false keeps the plain persona chat (ask_brain)"""
+        if self.cfg.get("brain_helpers") is False:
+            return {"reply": self.ask_brain(msg), "missed": [], "note": "", "acted": False, "ran_long": False, "tokens": None}
+        return core.nicole_turn(msg, self.chat if from_page else None, self.brain_call, self.cfg, from_page=from_page, fill=self.fmt,
+                                status=self.status_text, set_config=self.set_config)
+
+    def status_text(self):
+        return (str(STATS.get("plain") or "") + " " + now_line(self)).strip()
+
+    def request(self, who, text, priority="normal", body=None):
+        """a chat's request: her brain says it in her own words (a fresh context, never the page's chat), and it is spoken
+        through announce, so quiet hours and the repeat guard apply as for any notice"""
+        try:
+            self.last_chat = time.time()
+            if brain_local(self.cfg) and not brain_up():
+                brain_wake(self.cfg)
+            out = self.turn(f"(A request from {who}. Say it to {self.fmt('{captain}')} in your own words, speaking straight to them.) {text}", from_page=False)
+            style = {k: v for k, v in (body or {}).items() if k in ("mood", "intensity", "pause_ms", "alarm", "temperature")}
+            style["source"], style["cap"] = "request", 1200
+            return self.announce(out["reply"], priority, None, True, style)
+        except Exception as e:
+            STATS["errors"].append("request: " + repr(e)[:160])
+            act(next(LINE_IDS), ts=now_iso(), state="failed", source="request", out="speakers", preview=str(text)[:50], error="the brain: " + repr(e)[:100])
+
     def ask_brain(self, message):
         b = self.cfg["brain"]
         self.chat.append({"role": "user", "content": message})
@@ -1093,8 +1311,13 @@ body{margin:0;padding:12px;background:#141412;color:#e8e6dc;font:14px/1.4 system
 textarea,select,button,input{font:inherit;color:inherit;background:#1f1f1d;border:1px solid #55534a;border-radius:8px;padding:8px}
 textarea{width:100%;box-sizing:border-box;height:84px;resize:vertical}.row{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;align-items:flex-end}
 select{flex:1;min-width:140px}button{cursor:pointer}button:hover{border-color:#8a877c}#st{margin-top:8px;color:#9c9a92;font-size:12px}
-.wrap{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;max-width:1400px;margin:0 auto}
+body{font-size:clamp(14px,calc(9px + .35vw),16px)}
+.wrap{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;max-width:1400px;margin:0 auto;align-items:start}
 @media(min-width:960px){.wrap{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}
+.rc #acts{max-height:clamp(260px,50vh,620px)}#log{max-height:clamp(160px,38vh,560px)!important}
+@media(min-width:1500px){.wrap{grid-template-columns:minmax(0,1fr) minmax(0,2fr);max-width:2600px}
+ .rc{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;align-items:start}
+ .rc #acts{max-height:calc(100vh - 96px)}}
 .card{border:1px solid #55534a;border-radius:10px;padding:10px 12px;background:#181816;margin-bottom:12px}
 h3{margin:0 0 6px;font-weight:500;font-size:15px}.small{font-size:12px;color:#9c9a92}
 .meter{height:8px;background:#2a2a27;border-radius:4px;overflow:hidden;margin:2px 0 6px}.meter>i{display:block;height:100%;width:0;background:#4da6ff}
@@ -1109,9 +1332,9 @@ table{width:100%;border-collapse:collapse;font-size:12px}td{padding:3px 4px;bord
 <div class="small">Pagefile (commit): <span id="pfT"></span></div><div class="meter"><i id="pfM"></i></div>
 <div class="kv"><b>Her voice</b><span id="voiceS"></span><b>Her brain</b><span id="brainS"></span><b>Saved lines</b><span id="cacheS"></span></div>
 <div class="row"><button id="rep">Copy diagnostic report</button></div></div>
-<div class="card"><h3>Your line</h3>
+<div class="card"><h3>Direct line <span class="small">she says exactly what you type</span></h3>
 <textarea id="t" placeholder="Type a line, Enter to speak (Shift+Enter for a new line)"></textarea>
-<div class="row"><select id="v"></select><button id="go">Speak</button><button id="sk">Skip</button></div>
+<div class="row"><select id="v"></select><button id="go">Speak</button><button id="sk">Skip</button><button id="pz" title="pause her on your speakers: Resume carries on from the same point">Pause</button></div>
 <div class="row"><label class="f">Whisper<select id="wh"><option value="off">off</option><option value="on">on</option><option value="quiet">in quiet hours</option></select></label>
 <label class="f">Mood<select id="mo"><option value="">none</option></select></label>
 <label class="f">Strength<select id="in"><option value="1">1, a touch</option><option value="2">2, every sentence</option><option value="3">3, all out</option></select></label></div>
@@ -1120,11 +1343,11 @@ table{width:100%;border-collapse:collapse;font-size:12px}td{padding:3px 4px;bord
 <label class="f">Alarm before the line<select id="al"><option value="">none</option><option value="default">her alarm sound</option><option value="warm">warm</option><option value="deep">deep</option><option value="pulse">pulse</option><option value="bells">bells</option></select></label></div>
 <div class="row"><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="ca" style="width:auto"> Casual pace (longer pieces, fewer stops)</label></div>
 <div id="st">loading voices</div></div>
-<div class="card"><h3>Chat with Nicole</h3><div id="log" style="max-height:300px;overflow:auto;border:1px solid #55534a;border-radius:8px;padding:8px;font-size:13px"></div>
-<div class="row"><input id="ci" style="flex:1;font:inherit;color:inherit;background:#1f1f1d;border:1px solid #55534a;border-radius:8px;padding:8px" placeholder="Say something to Nicole, Enter to send"><button id="cs">Send</button></div>
+<div class="card"><h3>Ask Nicole <span class="small">she understands, answers, acts, and plays with her voice</span></h3><div id="log" style="max-height:300px;overflow:auto;border:1px solid #55534a;border-radius:8px;padding:8px;font-size:13px"></div>
+<div class="row"><input id="ci" style="flex:1;font:inherit;color:inherit;background:#1f1f1d;border:1px solid #55534a;border-radius:8px;padding:8px" placeholder="Ask her anything, or ask her to play: a long uuuuhm, a sigh, a whisper..."><button id="cs">Send</button></div>
 <div class="small" style="margin-top:6px">Her replies use the whisper and mood set above, at her casual pace.</div></div>
-</div><div>
-<div class="card"><h3>Activity: where each line is</h3><div id="acts" class="small">no lines yet</div></div>
+</div><div class="rc"><div class="rA">
+<div class="card"><h3>Activity: where each line is</h3><div id="acts" class="small">no lines yet</div></div></div><div class="rB">
 <div class="card"><h3>Settings <span class="small">saved in her config, live at once</span></h3>
 <div class="row"><label class="f">Her voice for notices and chat<select id="c_voice"></select></label></div>
 <div class="row"><label class="f">Quiet hours from<select id="c_qa"></select></label><label class="f">until<select id="c_qb"></select></label></div>
@@ -1133,27 +1356,42 @@ table{width:100%;border-collapse:collapse;font-size:12px}td{padding:3px 4px;bord
 <div class="row"><label class="f">Repeat guard: the same notice not again within<select id="c_cooldown_s"></select></label></div>
 <div class="row"><label class="f">Her voice rests after<select id="c_idle_park_s"></select></label><label class="f">Her brain sleeps after<select id="c_brain_idle_s"></select></label></div>
 <div class="row"><label class="f">Her brain lives on<select id="c_brain_gpu_layers"></select></label><button id="b_brainrs">Restart her brain now</button></div>
+<div class="row"><label class="f">Her replies (a longer one takes longer to make)<select id="c_reply_tokens"></select></label></div>
+<div class="row vp" style="display:none"><label class="f">Her delivery (sounds she adds on her own; the voice-play opt-in)<select id="c_delivery"></select></label></div>
+<div class="row"><label class="f">Keep on disk (her history and this page’s choices; off by default)<select id="c_keep_on_disk"></select></label></div>
+<div class="small">Files: logs\\history in her folder (her lines and chat, one file a day) and config\\page.json. Audio is never saved; her settings above are always saved.</div>
 <div id="cst" class="small" style="margin-top:6px"></div></div>
 <div class="card"><h3>Controls</h3>
 <div class="row"><button data-a="park">Rest her voice now</button><button data-a="wake">Wake her voice now</button></div>
 <div class="row"><button data-a="brain_sleep">Put her brain to sleep</button><button data-a="brain_wake">Wake her brain</button></div>
 <div class="row"><button data-a="test_line">Test line</button><button data-a="cache_clear">Clear the line cache</button></div>
 <div id="kst" class="small" style="margin-top:6px"></div></div>
-</div></div>
+<div class="card"><h3>Opt-ins <span class="small">off unless you choose them; turning one off removes nothing</span></h3>
+<div class="row"><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="op_voice_play" style="width:auto"> Her voice-play library: the sound palette, the performer and the Sound lab</label></div>
+<div class="row"><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="op_seed_stash" style="width:auto"> The Seed Stash: a starter for small local models</label></div>
+<div class="small">Try her plain first, then add one at a time, so you notice what each one changes. OPT-INS.bat sets the same switches.</div>
+<div id="ost" class="small" style="margin-top:6px"></div></div>
+<div class="card vp" id="labcard" style="display:none"><h3>Sound lab <span class="small">hear each of her sounds; keep the good ones in nicole\\SOUNDS.md (the voice-play opt-in)</span></h3>
+<div id="labb" class="row"></div>
+<div class="row"><button data-try="off">Try a line: off</button><button data-try="a little">a little</button><button data-try="a lot">a lot</button></div>
+<div id="lst" class="small" style="margin-top:6px"></div></div>
+</div></div></div>
 <script>
 const $=id=>document.getElementById(id), st=$('st');
 const LS={get(k,d){try{const v=localStorage.getItem('nicole.'+k);return v===null?d:JSON.parse(v)}catch(e){return d}},set(k,v){try{localStorage.setItem('nicole.'+k,JSON.stringify(v))}catch(e){}}};
 async function post(url,body){const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});let j={};try{j=await r.json()}catch(e){}return {ok:r.ok,status:r.status,j}}
 const hms=iso=>iso?String(iso).slice(11,19):'';
-fetch('/voices').then(r=>r.json()).then(j=>{for(const v of j.voices){const o=document.createElement('option');o.value=o.textContent=v;$('v').appendChild(o)}$('v').value=j.default;st.textContent=j.voices.length+' voices'});
+fetch('/voices').then(r=>r.json()).then(j=>{for(const v of j.voices){const o=document.createElement('option');o.value=o.textContent=v;$('v').appendChild(o)}$('v').value=j.default;fetch('/config').then(r=>r.ok?r.json():null).then(c=>{const want=c&&c.config&&c.config.voice;if(want&&[...$('v').options].some(o=>o.value===want))$('v').value=want}).catch(()=>{});st.textContent=j.voices.length+' voices'});
 const SR=['wh','mo','in','pa','va','al'];
-function restore(){for(const k of SR){const v=LS.get(k,null);if(v!==null)$(k).value=v}$('ca').checked=!!LS.get('ca',true)}
+function restore(){for(const k of SR){const v=LS.get(k,null);if(v!==null)$(k).value=v}$('ca').checked=!!LS.get('ca',false)}
 for(const k of SR)$(k).addEventListener('change',()=>LS.set(k,$(k).value)); $('ca').addEventListener('change',()=>LS.set('ca',$('ca').checked));
 function style(){return {whisper:$('wh').value,mood:$('mo').value,intensity:+$('in').value,pause_ms:+$('pa').value,temperature:+$('va').value,casual:$('ca').checked,alarm:$('al').value}}
 async function say(){const text=$('t').value.trim(); if(!text){st.textContent='Type a line first';return}
  const r=await fetch('/say',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.assign({voice:$('v').value,text},style()))});
  const j=await r.json(); st.textContent=r.ok?('queued'+(j.id?' as line '+j.id:'')+', '+j.queued+' waiting'):('refused: '+(j.error||r.status)); if(r.ok)$('t').value=''; acts()}
-$('go').onclick=say; $('sk').onclick=()=>post('/skip',{}).then(()=>{st.textContent='skipped';acts()});
+let KEEP='off',PAUSED=false,LIVEHELD=false,PLID=null;const PL=new Audio(),POS={};   // one player for every replay: one voice at a time
+$('go').onclick=say; $('sk').onclick=()=>{plStop();LIVEHELD=false;post('/skip',{}).then(()=>{st.textContent='skipped: the line\u2019s \u293c rest button says the rest';acts()})};
+$('pz').onclick=()=>{LIVEHELD=false;post(PAUSED?'/resume':'/pause',{out:'speakers'}).then(()=>{st.textContent=PAUSED?'carrying on':'paused, her place kept';diag()})};
 $('t').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();say()}});
 let downSince=null;
 function meter(id,frac,warn){const m=$(id);frac=Math.max(0,Math.min(1,frac||0));m.style.width=(frac*100).toFixed(0)+'%';m.style.background=frac>=warn?'#ff4d4d':frac>=warn-0.1?'#ffb84d':'#4da6ff'}
@@ -1163,7 +1401,8 @@ async function diag(){try{const j=await (await fetch('/diag')).json();downSince=
  const c={ready:'#2aff8a',slow:'#ffb84d',stuck:'#ff4d4d',plain:'#4da6ff'}[j.verdict]||'#c2c0b6';
  const d=$('diag');d.textContent='';const b=document.createElement('b');b.style.color=c;b.textContent='● '+j.verdict+'  ';d.appendChild(b);d.appendChild(document.createTextNode(j.plain||''));
  if(j.minimum){const m=document.createElement('div');m.className='small';m.textContent=j.minimum;d.appendChild(m)}
- $('now').textContent=j.now||'';
+ PAUSED=!!j.paused;$('pz').textContent=PAUSED?'Resume':'Pause';
+ $('now').textContent=(PAUSED?'\u23f8 paused, her place kept: Resume carries on (after 5 min she carries on by herself) \u00b7 ':'')+(j.now||'');
  const g=j.gpu||{}; if(g.vram_total_mb){$('gpuT').textContent=g.vram_used_mb+' of '+g.vram_total_mb+' MB used, '+g.busy_pct+'% busy';meter('gpuM',g.vram_used_mb/g.vram_total_mb,0.92)}else{$('gpuT').textContent=g.error||'no reading yet'}
  const m=j.ram||{}; if(m.ram_total_gb){$('ramT').textContent=m.ram_used_pct+'% used, '+m.ram_free_gb+' of '+m.ram_total_gb+' GB free';meter('ramM',m.ram_used_pct/100,0.92);
   $('pfT').textContent=m.commit_free_gb+' of '+m.commit_total_gb+' GB free';meter('pfM',1-m.commit_free_gb/m.commit_total_gb,0.92)}else{$('ramT').textContent=m.error||'no reading yet'}
@@ -1171,13 +1410,25 @@ async function diag(){try{const j=await (await fetch('/diag')).json();downSince=
  $('voiceS').textContent=vs+(j.voice_state==='parked'&&j.parked_at?' since '+hms(j.parked_at):'')+(j.last_park_s!=null?' · last rest took '+j.last_park_s+' s':'')+(j.last_wake_s!=null?' · last wake took '+j.last_wake_s+' s':'');
  $('brainS').textContent=(j.brain_state||'?')+', on the '+(j.brain_place==='card'?'graphics card':'processor')+(j.brain_state==='asleep'&&j.brain_slept_at?' · asleep since '+hms(j.brain_slept_at):'')+(j.last_brain_wake_s!=null?' · last wake took '+j.last_brain_wake_s+' s':'');
  $('cacheS').textContent=j.cache_files+' lines, '+j.cache_mb+' of '+j.cache_cap_mb+' MB · '+j.cache_hits+' replays and '+j.cache_saves+' saves since she started';
- }catch(e){if(!downSince)downSince=new Date();dot('#ff4d4d','the speak box is not answering, since '+downSince.toTimeString().slice(0,8));$('diag').textContent='○ the speak box is not answering'}}
+ }catch(e){if(!downSince)downSince=new Date();dot('#ff4d4d','the ship’s computer is not answering, since '+downSince.toTimeString().slice(0,8));$('diag').textContent='○ the ship’s computer is not answering'}}
 diag(); setInterval(diag,2000);
 $('rep').onclick=async()=>{const t=await (await fetch('/diag/report')).text();
  try{await navigator.clipboard.writeText(t);st.textContent='diagnostic report copied: paste it to whoever helps you'}
  catch(e){const a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();document.execCommand('copy');a.remove();st.textContent='diagnostic report copied'}};
+function fmt(s){s=Math.floor(s||0);return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')}
+async function liveHold(on){try{if(on){const h=await (await fetch('/health')).json();if(h.computer_busy&&!PAUSED){await post('/pause',{out:'speakers'});LIVEHELD=true}}
+ else if(LIVEHELD){LIVEHELD=false;await post('/resume',{out:'speakers'})}}catch(e){}}   // her live voice waits while a replay plays, then carries on
+function plStop(){if(PLID!==null&&!PL.paused){POS[PLID]=PL.currentTime;PL.pause()}}
+async function plPlay(id,fromStart){if(PLID===id&&!PL.paused){plStop();await liveHold(false);acts();return}
+ plStop();if(PLID!==id){PLID=id;await new Promise(r=>{PL.onloadedmetadata=r;PL.onerror=r;PL.src='/clip/'+id+'.wav'})}
+ try{PL.currentTime=fromStart?0:(POS[id]||0)}catch(e){}await liveHold(true);PL.play().catch(()=>{});acts()}
+PL.onended=()=>{delete POS[PLID];liveHold(false);acts()};
+function pageSave(){if(KEEP==='all')post('/page',{page:Object.assign({ca:$('ca').checked},Object.fromEntries(SR.map(k=>[k,$(k).value])))})}
+for(const k of SR)$(k).addEventListener('change',pageSave);$('ca').addEventListener('change',pageSave);
+$('c_keep_on_disk').addEventListener('change',()=>{KEEP=$('c_keep_on_disk').value;pageSave()});
+const OPEN=new Set();
 const SC={waiting:'#ffb84d',speaking:'#4da6ff',spoken:'#2aff8a',skipped:'#9c9a92',dropped:'#ff9a4d',failed:'#ff4d4d'};
-const FROM={page:'you',chat:'chat',notice:'notice',warning:'warning',test:'test',line:'line'};
+const FROM={page:'you',chat:'chat',notice:'notice',warning:'warning',test:'test',line:'line',request:'request',reminder:'reminder',lab:'lab',rest:'rest of a line'};
 async function acts(){try{const j=await (await fetch('/activity')).json();const box=$('acts');
  if(!j.lines.length){box.textContent='no lines yet';return}
  const t=document.createElement('table');
@@ -1185,14 +1436,23 @@ async function acts(){try{const j=await (await fetch('/activity')).json();const 
   for(const c of [hms(a.ts),'#'+a.id,(FROM[a.source]||a.source||'')+' → '+(a.out||''),a.preview||''])tr.insertCell().textContent=c;
   const s=tr.insertCell();const b=document.createElement('b');b.style.color=SC[a.state]||'#c2c0b6';b.textContent=a.state;s.appendChild(b);
   let det='';if(a.first_audio_ms!=null)det+=' first sound '+(a.first_audio_ms/1000).toFixed(1)+' s';if(a.done_ms!=null)det+=', done '+(a.done_ms/1000).toFixed(1)+' s';if(a.error)det+=' · '+a.error;
-  if(det)s.appendChild(document.createTextNode(det))}
+  if(det)s.appendChild(document.createTextNode(det));
+  tr.title=a.text||a.preview||'';tr.style.cursor='pointer';tr.onclick=()=>{OPEN.has(a.id)?OPEN.delete(a.id):OPEN.add(a.id);acts()};
+  const pc=tr.insertCell();if(a.has_clip){const on=PLID===a.id&&!PL.paused,at=POS[a.id];const pb=document.createElement('button');pb.textContent=on?'\u23f8':(at?'\u25b6 '+fmt(at):'\u25b6');
+   pb.title=on?'pause it: \u25b6 then carries on from here':(at?'carry on from '+fmt(at):'play it again here, in the page (her live voice waits meanwhile)');pb.style.padding='2px 8px';pb.onclick=e=>{e.stopPropagation();plPlay(a.id,false)};pc.appendChild(pb);
+   if(at&&!on){const rb=document.createElement('button');rb.textContent='\u21ba';rb.title='from the start';rb.style.padding='2px 6px';rb.onclick=e=>{e.stopPropagation();plPlay(a.id,true)};pc.appendChild(rb)}}
+  if(a.state==='skipped'&&(a.pieces||[]).some(p=>p.state!=='done')){const xb=document.createElement('button');xb.textContent='\u293c rest';xb.title='say the rest, from the sentence where she stopped';xb.style.padding='2px 6px';
+   xb.onclick=e=>{e.stopPropagation();post('/say_rest',{id:a.id}).then(()=>{st.textContent='saying the rest of line '+a.id;acts()})};pc.appendChild(xb)}
+  if(OPEN.has(a.id)){const d=t.insertRow().insertCell();d.colSpan=6;d.style.color='#e8e6dc';const ps=a.pieces||[];
+   if(!ps.length)d.textContent=a.text||a.preview||'';
+   ps.forEach((p,i)=>{const q=document.createElement('div');q.textContent=(i+1)+'. ['+(p.state||'')+(p.synth_ms!=null?', made in '+(p.synth_ms/1000).toFixed(1)+' s':'')+'] '+p.text;d.appendChild(q)})}}
  const sc=box.scrollTop;box.textContent='';box.appendChild(t);box.scrollTop=sc}catch(e){}}
 acts(); setInterval(acts,2000);
 const HH=[];for(let h=0;h<24;h++)for(const mm of ['00','30'])HH.push((h<10?'0':'')+h+':'+mm);
 function fill(id,pairs,cur){const s=$(id);s.textContent='';let hit=false;for(const [v,l] of pairs){const o=document.createElement('option');o.value=String(v);o.textContent=l;s.appendChild(o);if(String(v)===String(cur))hit=true}
  if(!hit&&cur!==undefined&&cur!==null){const o=document.createElement('option');o.value=String(cur);o.textContent=cur+' (as set now)';s.appendChild(o)}s.value=String(cur)}
 const secs=list=>list.map(s=>[s,s===0?'never':s<60?s+' s':(s/60)+' min']);
-async function loadCfg(){try{const r=await fetch('/config');if(!r.ok){$('cst').textContent='settings did not load';return}
+async function loadCfg(){try{const r=await fetch('/config');if(!r.ok){$('cst').textContent='settings need the ship computer, and it is off in this box';return}
  const j=await r.json(),C=j.config,ch=j.choices;
  fill('c_voice',ch.voice.map(v=>[v,v]),C.voice);
  const q=C.quiet||null,QH=[['off','off']].concat(HH.map(h=>[h,h]));fill('c_qa',QH,q?q[0]:'off');fill('c_qb',QH,q?q[1]:'off');
@@ -1202,25 +1462,38 @@ async function loadCfg(){try{const r=await fetch('/config');if(!r.ok){$('cst').t
  fill('c_idle_park_s',secs([60,300,1800,0]),C.idle_park_s==null?1800:C.idle_park_s);
  fill('c_brain_idle_s',secs([60,300,1800,0]),C.brain_idle_s==null?1800:C.brain_idle_s);
  fill('c_brain_gpu_layers',[[0,'the processor (slower, no card)'],[99,'the graphics card (faster, ~2.5 GB)']],C.brain_gpu_layers==null?0:C.brain_gpu_layers);
+ fill('c_reply_tokens',[[100,'short'],[150,'medium'],[300,'long']],C.reply_tokens==null?150:C.reply_tokens);
+ fill('c_delivery',[['off','off: only the sounds you ask for'],['a little','a little'],['a lot','a lot']],C.delivery||'off');
+ fill('c_keep_on_disk',[['off','off: memory only, gone at a restart'],['history','her lines and chat, to files'],['all','her lines and chat, and this page’s choices']],C.keep_on_disk||'off');
+ KEEP=C.keep_on_disk||'off';if(KEEP==='all')fetch('/page').then(r=>r.json()).then(j=>{const p=j.page||{};for(const k of SR)if(p[k]!=null)$(k).value=p[k];if(p.ca!=null)$('ca').checked=!!p.ca}).catch(()=>{});
+ const O=C.optins||{};$('op_voice_play').checked=O.voice_play===true;$('op_seed_stash').checked=O.seed_stash===true;vp(O.voice_play===true);$('ost').textContent=j.stash_ready?'':'The Seed Stash has not shipped yet: its switch is ready for it.';
  for(const mo of ch.moods){const o=document.createElement('option');o.value=o.textContent=mo;$('mo').appendChild(o)}
  }catch(e){$('cst').textContent='settings did not load: '+e}finally{restore()}}
-const NUM=['cooldown_s','idle_park_s','brain_idle_s','brain_gpu_layers'];
+const NUM=['cooldown_s','idle_park_s','brain_idle_s','brain_gpu_layers','reply_tokens'];
 async function saveCfg(set){const r=await post('/config',{set});
  if(r.ok){const s=r.j.saved||{},k=Object.keys(s);$('cst').textContent=k.length?('saved: '+k.map(x=>x+' '+JSON.stringify(s[x][0])+' → '+JSON.stringify(s[x][1])).join(', ')):'no change';diag()}
  else{$('cst').textContent='not saved: '+(r.j.refused?('refused: '+r.j.refused.join(', ')):(r.j.error||r.status))}}
-for(const k of ['voice','quiet_mode','alarm_sound','cooldown_s','idle_park_s','brain_idle_s','brain_gpu_layers'])$('c_'+k).addEventListener('change',()=>{const v=$('c_'+k).value;saveCfg({[k]:NUM.includes(k)?+v:v})});
+for(const k of ['voice','quiet_mode','alarm_sound','cooldown_s','idle_park_s','brain_idle_s','brain_gpu_layers','reply_tokens','delivery','keep_on_disk'])$('c_'+k).addEventListener('change',()=>{const v=$('c_'+k).value;saveCfg({[k]:NUM.includes(k)?+v:v})});
 function quietSave(){const a=$('c_qa').value,b=$('c_qb').value;if(a==='off'&&b==='off')saveCfg({quiet:'off'});else if(a==='off'||b==='off')$('cst').textContent='pick both times, or set both to off';else if(a===b)$('cst').textContent='the two times must differ';else saveCfg({quiet:[a,b]})}
 $('c_qa').addEventListener('change',quietSave);$('c_qb').addEventListener('change',quietSave);
 loadCfg();
+for(const n of ['voice_play','seed_stash'])$('op_'+n).addEventListener('change',()=>{const on=$('op_'+n).checked;saveCfg({optins:{[n]:on}});if(n==='voice_play')vp(on)});
 async function ctl(a,out){if(a==='cache_clear'&&!confirm('Clear all saved lines from the cache? She makes them again as she speaks.'))return;
  out.textContent='working...';const r=await post('/control',{action:a}),j=r.j;
  out.textContent=(j.done||j.error||'done')+(j.took_s!=null?' ('+j.took_s+' s)':'')+(j.id?' (line '+j.id+')':'');diag();acts()}
 for(const b of document.querySelectorAll('button[data-a]'))b.onclick=()=>ctl(b.dataset.a,$('kst'));
 $('b_alarm').onclick=()=>ctl('test_alarm',$('cst'));$('b_brainrs').onclick=()=>ctl('brain_restart',$('cst'));
+async function lab(){try{const j=await (await fetch('/palette')).json(),b=$('labb');b.textContent='';
+ const cap=s=>s[0].toUpperCase()+s.slice(1)+'...';
+ const items=[].concat(j.hesitations.map(h=>[h,cap(h)]),Object.values(j.stretch).map(s=>[s,cap(s)]),Object.keys(j.sounds).filter(s=>s!=='whispering').map(s=>['['+s+']','['+s+']']));
+ for(const [label,text] of items){const x=document.createElement('button');x.textContent=label;x.onclick=()=>post('/lab',{text,whisper:$('wh').value}).then(r=>{$('lst').textContent=r.ok?('saying: '+text):('refused: '+(r.j.error||r.status));acts()});b.appendChild(x)}
+ }catch(e){$('lst').textContent='the sound lab did not load'}}
+for(const b of document.querySelectorAll('button[data-try]'))b.onclick=()=>post('/lab/try',{level:b.dataset.try,whisper:$('wh').value}).then(r=>{$('lst').textContent=r.ok?(b.dataset.try+': '+r.j.text):('refused: '+(r.j.error||r.status));acts()});
+function vp(on){for(const e of document.querySelectorAll('.vp'))e.style.display=on?'':'none';if(on)lab()}
 function line(who,t){const d=document.createElement('div');d.style.margin='4px 0';d.textContent=who+': '+t;$('log').appendChild(d);$('log').scrollTop=1e9}
 async function chat(){const m=$('ci').value.trim(); if(!m){st.textContent='Type something first';return} line('You',m); $('ci').value=''; st.textContent='Nicole is thinking (her brain wakes first if it was asleep)';
  const s=style();const r=await fetch('/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:m,whisper:s.whisper,mood:s.mood,intensity:s.intensity})}); const j=await r.json();
- if(r.ok){line('Nicole',j.reply); st.textContent='Nicole is speaking'} else {st.textContent='refused: '+(j.error||r.status)}; acts()}
+ if(r.ok){line('Nicole',j.reply); if(j.ran_long)line('Box','(she ran long; trimmed to her last full sentence)'); if(j.box)line('Box',j.box.split(String.fromCharCode(10))[0]); st.textContent=(j.missed&&j.missed.length)?('Nicole is speaking; she missed: '+j.missed.join(', ')):'Nicole is speaking'} else {st.textContent='refused: '+(j.error||r.status)}; acts()}
 $('cs').onclick=chat; $('ci').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();chat()}});
 </script></body></html>"""
 
@@ -1281,14 +1554,36 @@ def serve(computer, port):
             elif self.path == "/diag":
                 d = {k: (list(v) if isinstance(v, collections.deque) else v) for k, v in STATS.items()}
                 d.update(diag_extra(computer))
+                d["paused"] = paused_now(computer)
                 self.reply(200, d)
             elif self.path == "/activity":
                 with ACT_LOCK:
                     lines = [dict(r) for r in reversed(ACTIVITY.values())][:20]
+                    for r in lines:
+                        r["has_clip"] = r["id"] in CLIPS
                 self.reply(200, {"lines": lines})
+            elif re.fullmatch(r"/clip/-?\d+\.wav", self.path):   # the ▶ on her page: her line again, in the page
+                data = CLIPS.get(int(self.path[6:-4]))
+                if data is None:
+                    self.reply(404, {"error": "no clip"})
+                    return
+                self.send_response(200); self.send_header("Content-Type", "audio/wav"); self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store"); self.end_headers(); self.wfile.write(data)
+            elif self.path == "/page":   # the page's own choices, read from disk only with «Keep on disk: all»
+                try:
+                    p = json.load(open(PAGE_CFG, encoding="utf-8")) if keep_mode() == "all" else {}
+                except (OSError, ValueError):
+                    p = {}
+                self.reply(200, {"keep": keep_mode(), "page": page_clean(p)})
+            elif self.path == "/palette":   # the Sound lab's sounds (the voice-play opt-in)
+                if not core.optins(computer.cfg)["voice_play"]:
+                    self.reply(404, {"error": "the Sound lab comes with the voice-play opt-in"})
+                    return
+                self.reply(200, core.load_palette(os.path.join(core.NICOLE_DIR, "SOUNDS.md")))
             elif self.path == "/config":
                 self.reply(200, {"config": computer.config_view(), "choices": {"voice": sorted(computer.eng.voices), "quiet_mode": ["hold", "whisper", "silent"],
-                                                                                "alarm_sound": list(ALARMS), "moods": sorted(MOODS - {"whispering"})}})
+                                                                                "alarm_sound": list(ALARMS), "moods": sorted(MOODS - {"whispering"})},
+                                 "stash_ready": os.path.exists(os.path.join(core.STASH_DIR, "START.md"))})
             elif self.path == "/diag/report":
                 data = report_text(computer).encode("utf-8")
                 self.send_response(200); self.send_header("Content-Type", "text/plain; charset=utf-8")
@@ -1327,15 +1622,75 @@ def serve(computer, port):
                 if brain_local(computer.cfg) and not brain_up():   # asleep after brain_idle_s: woken for this message
                     brain_wake(computer.cfg)
                 try:
-                    reply = computer.ask_brain(msg)
+                    out = computer.turn(msg)   # her seed, the box's action, the check, and (opted in) the performer
                 except Exception as e:
                     self.reply(502, {"error": "the brain is not answering: " + repr(e)[:160]})
                     return
+                reply = out["reply"]
                 spoken = style_text(reply, body.get("mood"), body.get("intensity"))   # the page's whisper and mood
                 w = str(body.get("whisper") or "off")
-                computer.box.say(computer.voice, spoken, whisper=w == "on" or (w == "quiet" and computer.quiet_now()), casual=True, opts={"source": "chat"})
-                self.reply(200, {"reply": reply, "voice": computer.voice})
+                o = {"source": "chat", "cap": 1200, "ran_long": out["ran_long"], "tokens": out["tokens"]}   # her replies run past the 300 of a notice
+                computer.box.say(computer.voice, spoken, whisper=w == "on" or (w == "quiet" and computer.quiet_now()), casual=True, opts=o)
+                act(o.get("id"), ran_long=out["ran_long"], tokens=out["tokens"])
+                keep_chat(msg, reply, o.get("id"))   # «Keep on disk» (off by default): the exchange goes to her chat file too
+                self.reply(200, {"reply": reply, "voice": computer.voice, "missed": out["missed"], "ran_long": out["ran_long"], "tokens": out["tokens"],
+                                 "box": (re.sub(r"^Box:\s*", "", out["note"].split("\n")[0])[:300] if out.get("acted") else "")})
+            elif self.path == "/request":
+                text = str(body.get("request", "")).strip()[:1000]
+                if not text:
+                    self.reply(400, {"error": "empty"})
+                    return
+                who = re.sub(r"[^\w .'-]", "", str(body.get("from") or "a chat"))[:40].strip() or "a chat"
+                threading.Thread(target=computer.request, args=(who, text, "high" if body.get("priority") == "high" else "normal", body), daemon=True).start()
+                self.reply(200, {"accepted": True, "from": who})
+            elif self.path in ("/pause", "/resume"):   # the page's Pause and Resume: her place is kept to a tenth of a second
+                pl = computer.box.player
+                if self.path == "/pause":
+                    pl.hold_at = time.time()
+                    pl.hold.set()
+                else:
+                    pl.hold.clear()
+                self.reply(200, {"paused": pl.hold.is_set()})
+            elif self.path == "/page":   # saved only with «Keep on disk: all»
+                if keep_mode() != "all":
+                    self.reply(200, {"saved": False, "why": "Keep on disk is not set to all"})
+                    return
+                p = page_clean(body.get("page"))
+                os.makedirs(os.path.dirname(PAGE_CFG), exist_ok=True)
+                tmp = PAGE_CFG + ".new"
+                with open(tmp, "w", encoding="utf-8") as fh:
+                    json.dump(p, fh, ensure_ascii=False)
+                os.replace(tmp, PAGE_CFG)
+                self.reply(200, {"saved": True, "page": p})
+            elif self.path == "/say_rest":   # a line stopped by mistake: the rest of it, from the sentence where she stopped
+                try:
+                    r = rest_of(int(body.get("id") or 0))
+                except (TypeError, ValueError):
+                    r = None
+                if not r:
+                    self.reply(404, {"error": "nothing left to say for that line"})
+                    return
+                o = {"source": "rest", "cap": 1200}
+                computer.box.say(r["voice"], r["text"], whisper=r["whisper"], opts=o)
+                self.reply(200, {"queued": True, "id": o.get("id"), "from_piece": r["from_piece"]})
+            elif self.path in ("/lab", "/lab/try"):   # the Sound lab (the voice-play opt-in)
+                if not core.optins(computer.cfg)["voice_play"]:
+                    self.reply(404, {"error": "the Sound lab comes with the voice-play opt-in"})
+                    return
+                if self.path == "/lab":
+                    text = str(body.get("text", "")).strip()[:60]
+                else:
+                    level = str(body.get("level", "off"))
+                    if level not in ("off", "a little", "a lot"):
+                        self.reply(400, {"error": "level"})
+                        return
+                    text = core.perform(core.LAB_LINE, "", level, core.load_palette(os.path.join(core.NICOLE_DIR, "SOUNDS.md")))
+                w = str(body.get("whisper") or "off")
+                o = {"source": "lab", "cap": 600}
+                computer.box.say(computer.voice, text, whisper=w == "on" or (w == "quiet" and computer.quiet_now()), opts=o)
+                self.reply(200, {"id": o.get("id"), "text": text})
             elif self.path == "/skip":
+                computer.box.player.hold.clear()   # a paused line is skipped, not left waiting
                 computer.box.player.skip.set()
                 self.reply(200, {"skipped": True})
             elif self.path == "/config":

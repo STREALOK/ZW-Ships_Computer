@@ -142,6 +142,19 @@ the PC's memory, so your games get the card back. The next line wakes her in abo
 on your first chat (a few seconds) and stops after five minutes without one. The Settings card changes both, or
 `idle_park_s`, `brain_idle_s` and `brain_on_start` in `config\computer.json`.
 
+## What she does now
+- **She does what you ask.** Before she answers she reads her seed (`nicole\SEED.md`, `nicole\WORKFLOWS.md`), her shelf (`nicole\shelf\`) and her memory (`nicole\MEMORY.md`, empty at first). She checks that every part you asked for is in her reply, and tries once more when one is missing. When she has nothing about a topic, she says she does not know.
+- **Her page:** every line word for word (click a line in Activity); ▶ plays any of her last 40 lines again, one voice at a time; Pause and Resume keep her place; ⤼ rest says the rest of a line you skipped; the layout uses a wide screen.
+- **Keep on disk** (Settings): off by default, so her history lives in memory only. «history» writes her lines and chat to `logs\history`, and «all» also saves the page's choices to `config\page.json`. Nothing leaves the PC either way.
+- **Chats can ask her too:** `POST /request {"request": "...", "from": "a chat"}` makes her say it in her own words, under the same quiet-hour rules as a notice.
+
+## Opt-ins: off unless you choose them
+- **Her voice-play library:** the sound palette (`nicole\SOUNDS.md`), the performer (sound tags, stretched words, emphasis) and the Sound lab on her page.
+- **The Seed Stash:** a starter for small local models. It comes in a later version; its switch is ready.
+- **Two ways in:** INSTALL.bat asks (No by default), or later use `OPT-INS.bat` or the Opt-ins card on her page.
+- **Our advice:** try her plain first, then add one opt-in at a time, so you notice what each one changes.
+- Turning an opt-in off only stops reading its files: it removes nothing of yours.
+
 ## The brain: three choices
 
 - **Local** (default): Dolphin 3.0 Llama 3.2 3B runs in `llama-server` on your PC, on the GPU when there's room,

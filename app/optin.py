@@ -2,6 +2,7 @@
   voice_play   her voice-play library: the sound palette (nicole\\SOUNDS.md), the performer (sound tags, stretched words,
                «emphasis») and the Sound lab on her page
   seed_stash   the Seed Stash: a starter for small local models (nicole\\seed-stash\\), read into her seed
+  guest_voices guest voices in play: another voice may say a play line, then names itself (config\\guests.json)
 Try her plain first, then add one at a time, so you notice what each one changes.
 Use: optin.py                 shows each one and asks (Enter keeps it as it is)
      optin.py voice_play on   or off; the same for seed_stash
@@ -47,8 +48,8 @@ def selftest():
         d = sc.save_config({"optins": {"voice_play": True, "seed_stash": False}}, p, hist, log)
         c = json.load(open(p, encoding="utf-8"))
         ok &= d == {"optins": [{"voice_play": False, "seed_stash": False}, {"voice_play": True, "seed_stash": False}]}
-        ok &= c["captain"] == "Commander" and core.optins(c) == {"voice_play": True, "seed_stash": False}
-        ok &= core.optins({}) == {"voice_play": False, "seed_stash": False}
+        ok &= c["captain"] == "Commander" and core.optins(c) == {"voice_play": True, "seed_stash": False, "guest_voices": False}
+        ok &= core.optins({}) == {"voice_play": False, "seed_stash": False, "guest_voices": False}
     finally:
         shutil.rmtree(td, ignore_errors=True)
     print("selftest:", "PASS" if ok else "FAIL")

@@ -5,6 +5,8 @@ logs/
 cache/
 config/install.json
 config/page.json
+config/guests.json
+lab/chat-runs/
 *.part
 # edit history and edit receipts kept beside files on the maker's PC
 history/

@@ -7,6 +7,15 @@ Everything runs on your own PC.
 
 ## What's new
 
+- **29 Nov 2026, later: who said it, room to think, and guest voices**.
+  A chat's request or a script's line can open with a short who-said-it frame in her plain voice, then a small chime, then her message.
+  Her prompt takes only the modules a message needs, inside a budget measured on your own brain (`app\prompt_costs.py`), shown in Settings.
+  Guest voices, an opt-in: after her message a play line may be said by another voice, which names itself, and she names it too.
+  Her replies no longer lose their message when she talks about the request.
+  One voice at a time: her lines never overlap, and a second start on the same port stops at once.
+  A chat's request that comes back off topic is asked again with its plain message, and said plainly if it misses twice.
+  Guest voices get a level (off, asked, sometimes, often) and a volume.
+  A chat lab tests her conversation in text, with no audio: `app\chatlab.py`, and an MCP server for it, `app\chatlab_mcp.py`, which is registered nowhere until you choose to.
 - **29 Nov 2026: her voice follows the graphics card** ([2967ae4](https://github.com/STREALOK/ZW-Ships_Computer/commit/2967ae4ac5d55414f44f4d1df82ec58b3fadba38)).
   When a game or another AI model fills the card, her acted voice moves to the processor and comes back when there is room.
   A banner at the top of her page shows where her voice is, and a soft CPU sound tells you by ear.

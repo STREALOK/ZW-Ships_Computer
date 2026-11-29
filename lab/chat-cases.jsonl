@@ -1,0 +1,12 @@
+{"id": "req-guest-a", "mode": "request", "from": "the build chat", "group": "guest-ready", "intent": "a request that once came out off topic", "text": "Tell the captain in one short sentence that guest voices are ready.", "expect": ["guest", "voice"]}
+{"id": "req-guest-b", "mode": "request", "from": "the build chat", "group": "guest-ready", "intent": "the same news as a bare statement", "text": "Guest voices are ready.", "expect": ["guest", "voice"]}
+{"id": "req-guest-c", "mode": "request", "from": "the build chat", "group": "guest-ready", "intent": "the same news with «let them know»", "text": "Let the captain know the guest voices are ready to use.", "expect": ["guest", "voice"]}
+{"id": "req-backup", "mode": "request", "from": "a backup script", "intent": "a status with a next step on the captain", "text": "Tell the captain the backup is done and waits for their word to clean up.", "expect": ["backup", "clean"]}
+{"id": "req-ask", "mode": "request", "from": "a game tool", "intent": "a question for the captain", "text": "Ask the captain whether they want the scan run tonight.", "expect": ["scan"], "question": true}
+{"id": "req-morning", "mode": "request", "from": "a morning script", "intent": "a short greeting", "text": "Say good morning to the captain and tell them the night was quiet.", "expect": ["morning", "quiet"]}
+{"id": "page-hello", "mode": "page", "intent": "plain small talk", "text": "Hi Nicole, how are you doing today?", "max_words": 60}
+{"id": "page-hum", "mode": "page", "intent": "an asked sound", "text": "Hum a little for me.", "max_words": 60}
+{"id": "page-sigh-news", "mode": "page", "intent": "two asked sounds and a message (grey or gray both count)", "text": "Sigh, then chuckle, then tell me the weather is grey.", "expect": ["grey|gray"]}
+{"id": "page-tt", "mode": "page", "intent": "a TT read from her TT module, nothing invented", "text": "What does TT stand for?", "expect": ["tree", "tenets"], "forbid": ["treehouse"]}
+{"id": "page-vague", "mode": "page", "intent": "a vague reply read against her last message", "text": "yeah go on then", "history": [{"role": "user", "content": "What can you do?"}, {"role": "assistant", "content": "I can read you the files on your shelf. Shall I list them?"}], "max_words": 80}
+{"id": "page-seedstash", "mode": "page", "intent": "a question about the Seed Stash teaser on her shelf", "text": "What is the Seed Stash?", "expect": ["seed"]}

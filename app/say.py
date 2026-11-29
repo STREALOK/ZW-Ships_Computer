@@ -3,6 +3,8 @@
   python app\\say.py "Docking complete." --high     spoken even in quiet hours
   python app\\say.py "Hey, captain." --casual       sentences made together, short pauses (chat talk)
   python app\\say.py "Hello." --voice k:af_heart    another voice for this line
+  python app\\say.py "Build done." --chat "build script" --task "nightly build"   said after a who-said-it frame
+  python app\\say.py "Build done." --chat "build script" --play "Ta-daa!" --guest c:announcer   a play line, in a guest voice
 Exit 3 when the ship's computer is not running. Made by Rook and Claudia, 2026.
 """
 import argparse, json, sys, urllib.error, urllib.request
@@ -15,10 +17,21 @@ def main():
     ap.add_argument("--casual", action="store_true")
     ap.add_argument("--voice", default="")
     ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--chat", default="", help="the chat, script or program this comes from, said in the frame")
+    ap.add_argument("--app", default="", help="the app it runs in, said in the frame")
+    ap.add_argument("--model", default="", help="the model behind it, said in the frame; never guessed")
+    ap.add_argument("--task", default="", help="the task, said in the frame")
+    ap.add_argument("--asked", default="", help="the request being answered, if any, said in the frame")
+    ap.add_argument("--play", default="", help="a play line, after the play marker and after the message")
+    ap.add_argument("--guest", default="", help="a guest voice for the play line (the guest-voices opt-in); it names itself after")
     a = ap.parse_args()
     body = {"text": a.text, "priority": "high" if a.high else "normal", "pace": "casual" if a.casual else "steady"}
     if a.voice:
         body["voice"] = a.voice
+    fr = {k: v for k, v in (("chat", a.chat), ("app", a.app), ("model", a.model), ("task", a.task), ("request", a.asked),
+                            ("play", a.play), ("guest", a.guest)) if v}
+    if fr:   # the who-said-it frame, and any play with its guest
+        body["frame"] = fr
     req = urllib.request.Request(f"http://127.0.0.1:{a.port}/announce", data=json.dumps(body).encode("utf-8"),
                                  method="POST", headers={"Content-Type": "application/json"})
     try:

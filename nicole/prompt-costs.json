@@ -1,0 +1,26 @@
+{
+ "measured_at": "2026-11-29T10:37:21+01:00",
+ "seed_prompt_today": 834,
+ "rows": [
+  {
+   "piece": "seed (system text)",
+   "tokens": 834
+  },
+  {
+   "piece": "shelf: Nicole.md",
+   "tokens": 205
+  },
+  {
+   "piece": "shelf: TT.md",
+   "tokens": 135
+  },
+  {
+   "piece": "shelf: Seed Stash.md",
+   "tokens": 45
+  },
+  {
+   "piece": "SOUNDS.md (palette)",
+   "tokens": 127
+  }
+ ]
+}

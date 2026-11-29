@@ -12,6 +12,10 @@ Everything runs on this PC and listens on 127.0.0.1 only.
   POST /pause, /resume   hold her voice at the very point, then carry on      POST /say_rest {"id": n}   the rest of a stopped line
   GET  /clip/<id>.wav    her line again, for the page's ▶ (memory only)     GET/POST /page   the page's choices (Keep on disk: all)
   GET  /palette, POST /lab, /lab/try   the Sound lab (the voice-play opt-in)
+  GET  /budget      her prompt budget: her core, each module's cost and mode, the cap
+  GET/POST /guests  the guest voices and their state: new, approved or blocked (the guest-voices opt-in)
+A frame on /announce or /request ({"frame": {"chat", "app", "model", "task", "request", "play", "guest"}}) is said before
+the message in her plain voice, then a mini-chime; any play comes after the play marker.
 The watchdog: when the graphics card is full (under 450 MB free) for 3 s while her acted voice has a line on it, she
 switches to her full voice on the processor (slower, every sound tag kept) with her CPU sound first, and comes back
 after 10 s with room; her page's banner is purple on the card and orange on the processor. A PC without an NVIDIA card
@@ -34,7 +38,7 @@ Options: --port 8765 | --exit-with PID (stop when that process ends; the Observa
          --cpu (Kokoro only) | --selftest (the text and time rules, no audio, no models)
 Made by Rook and Claudia, 2026.
 """
-import argparse, collections, ctypes, datetime, glob, hashlib, http.server, itertools, json, os, queue, random, re, subprocess, sys, threading, time, urllib.request
+import argparse, collections, ctypes, datetime, glob, hashlib, http.server, itertools, json, os, queue, random, re, shutil, subprocess, sys, threading, time, urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -86,6 +90,9 @@ DEFAULTS = {
     "greet_on_start": True,
     "alarm_sound": "warm",
     "cpu_sound": "bell",        # the sound before a line in her processor voice: bell, or glitch
+    "frame": "full",
+    "guest_level": "asked",     # guests (the opt-in): off, asked (only when a line names one), sometimes, often
+    "guest_volume": 100,        # a guest's loudness, in percent of her own voice: 50, 70, 85 or 100            # the who-said-it frame before a chat's request: full (who, task, request), short (who) or off
     "idle_park_s": 60,          # her acted voice rests in RAM after this many quiet seconds (0 = never); waking takes about a second
     "brain_idle_s": 300,        # the local brain stops after this many seconds without a chat (0 = never); the next chat wakes it
     "brain_on_start": False,    # true: start.py starts the brain at once, as before; false: it wakes on the first chat
@@ -93,7 +100,7 @@ DEFAULTS = {
     "reply_tokens": 150,        # her replies: 100 short, 150 medium, 300 long (a performance gets 1.6 times that)
     "delivery": "off",          # sounds she adds on her own (the voice-play opt-in): off, a little, a lot
     "keep_on_disk": "off",      # off (memory only), history (her lines and chat to logs\\history), all (and the page's choices)
-    "optins": {"voice_play": False, "seed_stash": False},   # off unless chosen: at install, by OPT-INS.bat or on her page
+    "optins": {"voice_play": False, "seed_stash": False, "guest_voices": False},   # off unless chosen: at install, by OPT-INS.bat or on her page
     "persona": ("You are Nicole, the ship's computer: warm, witty, a little cheeky and playful, and fond of {captain}. "
                 "You speak out loud, so answer in one to three short sentences of plain speech, with no lists, no emoji "
                 "and no markdown. You may use a laugh or a chuckle written as [laugh] or [chuckle] now and then. "
@@ -287,7 +294,69 @@ def selftest():
     ok &= check_config({"optins": {"voice_play": True}}, set()) == ({"optins": {"voice_play": True}}, [])
     ok &= check_config({"optins": {"nope": True}}, set())[1] == ["optins"] and check_config({"optins": {"voice_play": "yes"}}, set())[1] == ["optins"]
     ok &= check_config({"keep_on_disk": "all", "reply_tokens": 300, "delivery": "a lot"}, set())[1] == []
-    ok &= core.optins(DEFAULTS) == {"voice_play": False, "seed_stash": False} and DEFAULTS["keep_on_disk"] == "off"
+    ok &= core.optins(DEFAULTS) == {"voice_play": False, "seed_stash": False, "guest_voices": False} and DEFAULTS["keep_on_disk"] == "off"
+    g0 = {"c:a": {"state": "approved"}, "c:b": {"state": "blocked"}, "c:n": {"state": "new"}}
+    vv = {"c:a": 1, "c:b": 1, "c:n": 1}
+    ok &= guest_choose("c:a", g0, vv, "asked", False, 0.9) == "c:a" and guest_choose("c:b", g0, vv, "often", False, 0.0) is None
+    ok &= guest_choose("c:n", g0, vv, "asked", True, 0.0) is None and guest_choose("c:a", g0, vv, "off", False, 0.0) is None
+    ok &= guest_choose(None, g0, vv, "asked", False, 0.0) is None and guest_choose(None, g0, vv, "often", False, 0.1) == "c:a" and guest_choose(None, g0, vv, "often", False, 0.6) is None
+    ok &= check_config({"guest_level": "often", "guest_volume": 70}, set())[1] == [] and check_config({"guest_volume": 60}, set())[1] == ["guest_volume"]
+    import tempfile as _tf
+    _td = _tf.mkdtemp(prefix="kit-gates-")
+    try:   # one ship's computer per port, and a strict server
+        l1, l2 = claim_instance(1, _td), claim_instance(1, _td)
+        ok &= l1 is not None and l2 is None
+        l1.close()
+    finally:
+        shutil.rmtree(_td, ignore_errors=True)
+    s1 = StrictServer(("127.0.0.1", 0), http.server.BaseHTTPRequestHandler)
+    try:
+        StrictServer(("127.0.0.1", s1.server_address[1]), http.server.BaseHTTPRequestHandler).server_close()
+        ok &= False   # a second server bound beside the first
+    except OSError:
+        pass
+    s1.server_close()
+
+    class _St:   # a fake sound device: each stream records when it played
+        log = []
+
+        def __init__(self, **kw):
+            pass
+
+        def __enter__(self):
+            _St.log.append(("in", time.perf_counter()))
+            return self
+
+        def __exit__(self, *a):
+            _St.log.append(("out", time.perf_counter()))
+
+        def write(self, x):
+            time.sleep(0.02)
+
+    def _overlap(g1, g2):
+        _St.log = []
+        ps = []
+        for g in (g1, g2):
+            p = Player.__new__(Player)
+            p.sd, p.skip, p.hold, p.hold_at, p.gate = type("SD", (), {"OutputStream": _St}), threading.Event(), threading.Event(), 0.0, g
+            p.line_gate, p.piece_gate = play_gate(g)
+            ps.append(p)
+        th = [threading.Thread(target=p.play, args=(np.zeros(9600, np.float32), 24000)) for p in ps]
+        [t.start() for t in th]
+        [t.join() for t in th]
+        depth, most = 0, 0
+        for k, _t in sorted(_St.log, key=lambda e: e[1]):
+            depth += 1 if k == "in" else -1
+            most = max(most, depth)
+        return most
+    ok &= _overlap("selftest-one", "selftest-one") == 1 and _overlap("selftest-a", "selftest-b") == 2   # one gate, never two at once; two gates do overlap
+    ok &= [t for t, _ in frame_parts({"chat": "build chat", "app": "an app", "task": "a task", "request": "a request"})] == ["From build chat, an app.", "Task: a task.", "Request: a request.", "· mini-chime ·"]
+    ok &= [t for t, _ in frame_parts({"chat": "build chat", "task": "a task"}, "short")] == ["From build chat.", "· mini-chime ·"] and frame_parts({"chat": "x"}, "off") == [] and frame_parts({}) == []
+    ok &= frame_parts({"kind": "test", "chat": "lab", "gen": 2, "intended": "a sigh"})[:2] == [("Test from lab. Generation 2.", "plain"), ("Intended: a sigh.", "plain")]
+    ok &= len({len(make_mini_chime()[0]), len(make_play_marker()[0]), len(make_test_chime()[0])}) == 3
+    ok &= not guest_allowed("blocked", False) and not guest_allowed("new", True) and guest_allowed("new", False) and guest_allowed("approved", True)
+    ok &= check_config({"frame": "short"}, set())[0] == {"frame": "short"} and check_config({"frame": "loud"}, set())[1] == ["frame"]
+    ok &= 'id="c_frame"' in PAGE and 'id="gvcard"' in PAGE and 'id="op_guest_voices"' in PAGE and "function budget" in PAGE
     ok &= keep_write("lines", {"x": 1}, mode="off") is None and page_clean({"wh": "on", "ca": 1, "zz": "x"}) == {"wh": "on", "ca": True}
     ACTIVITY[-3] = {"id": -3, "voice": "k:af_nicole", "whisper": True, "pieces": [{"text": "A.", "state": "done"}, {"text": "B.", "state": "stopped"},
                                                                                   {"text": "C.", "state": "waiting"}]}
@@ -338,8 +407,9 @@ def selftest():
     class _Pl:
         def __init__(self):
             self.skip, self.hold, self.played = threading.Event(), threading.Event(), []
+            self.line_gate, self.piece_gate = play_gate("selftest-fake")
 
-        def play(self, a, sr, ceiling=0.707):
+        def play(self, a, sr, ceiling=0.707, skip=None, gain=1.0):
             self.played.append(len(a))
 
     class _En:
@@ -364,6 +434,7 @@ def selftest():
         fb, fe = Box.__new__(Box), _En()
         fb.eng, fb.cap, fb.log_path = fe, 300, os.path.join(CACHE, "spoken.jsonl")
         fb.player, fb.chime, fb.q, fb.busy = _Pl(), make_chime(), queue.Queue(), False
+        fb._line_held, fb._pending = False, False
         fb.cpu_bell, fb.cpu_glitch, fb.cpu_bell_quiet = make_cpu_bell(), make_cpu_glitch(), make_cpu_bell(quiet=True)
         threading.Thread(target=fb.worker, daemon=True).start()
         o = {"source": "test"}
@@ -408,6 +479,48 @@ def selftest():
             ok &= len(ee.synth("k:x", "Hi.")[0]) == 10   # returns at once, the card lock held elsewhere
         a, _sr = ee.synth("c:nicole", "Hi.")
         ok &= len(a) == 5 and ee.moved and "out of memory" in ee.moved[0] and ee.gpu_inflight_since is None
+        keep_gf = GUESTS_FILE   # the frame, the play section and its guest, with fakes: every piece in order, each in its voice
+        globals()["GUESTS_FILE"] = os.path.join(CACHE, "guests.json")
+        fe3 = _En()
+        fe3.mode = "cpu"
+        fe3.voices = {"c:nicole": ("cbox", "nicole"), "k:af_nicole": ("kokoro", "af_nicole"), "c:announcer": ("cbox", "announcer")}
+        used = []
+        fe3.synth = lambda v, t, w=False, temp=None: (used.append((v, t)), (np.zeros(240, np.float32), 24000))[1]
+        fb.eng = fe3
+        o3 = {"source": "test", "frame": {"chat": "build chat", "task": "guest voices", "play": "Ahoy there.", "guest": "c:announcer"}}
+        fb.say("c:nicole", "The build is green.", opts=o3)
+        for _ in range(80):
+            if ACTIVITY.get(o3["id"], {}).get("state") in ("spoken", "failed", "skipped"):
+                break
+            time.sleep(0.1)
+        r3 = ACTIVITY.get(o3["id"], {})
+        ok &= [p["text"] for p in r3.get("pieces", [])] == ["From build chat.", "Task: guest voices.", "· mini-chime ·", "The build is green.", "Play.",
+                                                           "Ahoy there.", "That was announcer.", "That was announcer."]
+        ok &= ("k:af_nicole", "From build chat.") in used and ("c:announcer", "Ahoy there.") in used and ("c:announcer", "That was announcer.") in used and ("c:nicole", "That was announcer.") in used
+        ok &= guests_load().get("c:announcer", {}).get("state") == "new" and guests_load()["c:announcer"].get("uses") == 1
+        ACTIVITY.pop(o3["id"], None)
+        CLIPS.pop(o3["id"], None)
+        globals()["GUESTS_FILE"] = keep_gf
+
+        class _BadOpts(dict):   # a line that fails after the line gate is taken
+            def get(self, k, d=None):
+                if k == "id":
+                    raise RuntimeError("a bad line")
+                return dict.get(self, k, d)
+        fb.eng = fe3
+        fb.q.put(("c:nicole", "Bad.", False, False, False, _BadOpts(), time.perf_counter()))
+        fb.q.join()
+        ok &= not fb.busy and not fb._line_held and fb.player.line_gate.acquire(timeout=1)   # the failed line let go of the gate
+        fb.player.line_gate.release()
+        o4 = {"source": "test"}
+        fb.say("c:nicole", "Still here.", opts=o4)
+        for _ in range(60):
+            if ACTIVITY.get(o4["id"], {}).get("state") in ("spoken", "failed", "skipped"):
+                break
+            time.sleep(0.1)
+        ok &= ACTIVITY.get(o4["id"], {}).get("state") == "spoken"   # and the next line still speaks
+        ACTIVITY.pop(o4["id"], None)
+        CLIPS.pop(o4["id"], None)
     finally:
         globals()["CACHE_DIR"] = keep_cache
         shutil.rmtree(CACHE, ignore_errors=True)
@@ -556,7 +669,7 @@ def report_text(computer):
 
 # ---------- the page: the tracker, the Now line, the settings, the buttons ----------
 CONFIG_KEYS = ("voice", "quiet", "quiet_mode", "alarm_sound", "cooldown_s", "idle_park_s", "brain_idle_s", "brain_gpu_layers", "reply_tokens",
-               "delivery", "keep_on_disk", "optins", "cpu_sound")
+               "delivery", "keep_on_disk", "optins", "cpu_sound", "frame", "guest_level", "guest_volume")
 
 
 def now_iso():
@@ -670,7 +783,7 @@ def rest_of(line_id):
         i = next((k for k, p in enumerate(ps) if p.get("state") != "done"), None)
         if i is None:
             return None
-        return {"voice": rec.get("voice"), "whisper": bool(rec.get("whisper")), "text": " ".join(str(p.get("text", "")) for p in ps[i:]).strip(),
+        return {"voice": rec.get("voice"), "whisper": bool(rec.get("whisper")), "text": " ".join(str(p.get("text", "")) for p in ps[i:] if not str(p.get("role", "")).startswith("sound:")).strip(),   # never a marker sound's label
                 "from_piece": i + 1}
 
 
@@ -791,6 +904,12 @@ def check_config(changes, voices):
                 good[k] = v
             elif k == "cpu_sound" and v in ("bell", "glitch"):
                 good[k] = v
+            elif k == "frame" and v in ("full", "short", "off"):
+                good[k] = v
+            elif k == "guest_level" and v in GUEST_LEVELS:
+                good[k] = v
+            elif k == "guest_volume" and int(v) in GUEST_VOLUMES:
+                good[k] = int(v)
             elif k == "cooldown_s" and 0 <= int(v) <= 3600:
                 good[k] = int(v)
             elif k in ("idle_park_s", "brain_idle_s") and 0 <= int(v) <= 86400:
@@ -986,7 +1105,7 @@ def control(action, computer):
         eng.go_gpu("you moved her voice back to the graphics card from her page")
         return {"done": "her voice is on the graphics card again (the watchdog still moves her if the card fills)"}
     if action == "test_cpu_sound":
-        threading.Thread(target=Player().play, args=computer.box.cpu_sound(), daemon=True).start()   # its own player: a Skip never mutes the test
+        threading.Thread(target=computer.box.player.play, args=computer.box.cpu_sound(), kwargs={"skip": threading.Event()}, daemon=True).start()   # her own player, its own skip
         return {"done": "played her CPU sound: " + CPU_SOUND["kind"]}
     if action in ("test_line", "test_alarm"):
         opts = {"source": "test", "alarm": "default" if action == "test_alarm" else ""}
@@ -1195,31 +1314,94 @@ class Engines:
         return self.synth_cpu(h, line, temperature)
 
 
+PLAY_GATES = {}                 # one pair of gates per output: every sound that reaches the speakers shares «speakers»
+
+
+GATE_WAIT_S = HOLD_MAX_S + 60    # never stuck: a gate held longer than a pause can last is passed, and the wait is recorded
+
+
+def play_gate(name):
+    """the (line, piece) gates of one output. A line holds the line gate from its first sound to its last, so two lines never
+    interleave; every sound holds the piece gate while it plays, so no two sounds overlap. So her lines never
+    interleave and her sounds never overlap (29 Nov 2026) (selftested)"""
+    return PLAY_GATES.setdefault(str(name), (threading.Lock(), threading.Lock()))
+
+
+def gate_take(lock, what):
+    """take a gate, waiting at most GATE_WAIT_S; past that the sound goes on and the wait is recorded, never a mute box"""
+    if lock.acquire(timeout=GATE_WAIT_S):
+        return True
+    STATS["errors"].append(f"{datetime.datetime.now():%H:%M:%S} {what}: a gate was held over {GATE_WAIT_S} s; played anyway")
+    return False
+
+
+def claim_instance(port, folder=None):
+    """one ship's computer per port: a lock file held for the life of the process and taken BEFORE any model loads, so a
+    second start exits in a second instead of loading beside the first. On Windows two servers can share a port (probed
+    29 Nov 2026, Python 3.12.6). Returns the open handle to keep, or None when another process holds it (selftested)"""
+    p = os.path.join(folder or LOGS, f"ships-computer-{int(port)}.lock")
+    fh = open(p, "a+")
+    try:
+        try:
+            import msvcrt
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        except ImportError:   # not Windows: the same lock, the POSIX way
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fh.close()
+        return None
+    return fh
+
+
+class StrictServer(http.server.ThreadingHTTPServer):
+    """the page's server without SO_REUSEADDR: on Windows that option let a second server bind beside a live one (probed
+    29 Nov 2026: the second bind succeeded). Without it the second is refused (10048), and a restart still binds at once,
+    with the old connections in TIME_WAIT (probed the same hour) (selftested)"""
+    allow_reuse_address = False
+
+
+INSTANCE = {"lock": None}   # the open lock file of this process's port, kept for its whole life
+
+
 # ---------- audio out ----------
 class Player:
-    def __init__(self):
+    def __init__(self, gate="speakers"):
         import sounddevice as sd
         self.sd, self.skip = sd, threading.Event()
         self.hold, self.hold_at = threading.Event(), 0.0   # the page's Pause: she waits at the very point, and carries on from it
+        self.gate = gate   # one voice at a time: every player on the speakers shares their gates
+        self.line_gate, self.piece_gate = play_gate(gate)
 
-    def play(self, samples, sr, ceiling=0.707):
+    def play(self, samples, sr, ceiling=0.707, skip=None, gain=1.0):
+        """one sound, through this output's piece gate: it waits while another sound plays, never over it; a sound with its
+        own skip (her warning, a test) is never cut by a line's Skip; gain (the guest volume) comes after the ceiling"""
         import numpy as np
+        skip = skip if skip is not None else self.skip
         peak = float(np.max(np.abs(samples))) if len(samples) else 0.0
         if peak > ceiling:
             samples = samples * (ceiling / peak)   # peaks at -3 dBFS at most
-        with self.sd.OutputStream(samplerate=sr, channels=1, dtype="float32") as st:
-            step = int(sr * 0.1)
-            for i in range(0, len(samples), step):
-                if self.skip.is_set():
-                    return
-                while self.hold.is_set() and not self.skip.is_set():   # paused from the page: silence, and her place kept
-                    if time.time() - self.hold_at > HOLD_MAX_S:
-                        self.hold.clear()   # never stuck: after five minutes she carries on by herself
-                        break
-                    st.write(np.zeros((step, 1), np.float32))
-                if self.skip.is_set():
-                    return
-                st.write(np.ascontiguousarray(samples[i:i + step]).reshape(-1, 1))
+        if gain != 1.0:
+            samples = (samples * float(gain)).astype(np.float32)
+        got = gate_take(self.piece_gate, "play")
+        try:
+            with self.sd.OutputStream(samplerate=sr, channels=1, dtype="float32") as st:
+                step = int(sr * 0.1)
+                for i in range(0, len(samples), step):
+                    if skip.is_set():
+                        return
+                    while self.hold.is_set() and not skip.is_set():   # paused from the page: silence, and her place kept
+                        if time.time() - self.hold_at > HOLD_MAX_S:
+                            self.hold.clear()   # never stuck: after five minutes she carries on by herself
+                            break
+                        st.write(np.zeros((step, 1), np.float32))
+                    if skip.is_set():
+                        return
+                    st.write(np.ascontiguousarray(samples[i:i + step]).reshape(-1, 1))
+        finally:
+            if got:
+                self.piece_gate.release()
 
 
 def make_chime(sr=24000):
@@ -1307,13 +1489,137 @@ CPU_SOUND = {"kind": "bell"}
 QUIET_NOW = {"fn": None}   # the computer's quiet_now, set when it starts: her CPU sound is quieter in quiet hours
 
 
+FRAME_MODE = {"mode": "full"}
+
+
+PLAIN_VOICE = "k:af_nicole"
+
+
+def frame_parts(fr, mode="full"):
+    """the who-said-it frame (29 Nov 2026): what is said before the real message, as (text, role) pieces. Work: «From <chat,
+    app, model>.», «Task: …», «Request: …»; a test: «Test from <…>. Generation n.», «Intended: …»; then the mini-chime. A
+    missing field is left out, never guessed; short says only who (pure; selftested)"""
+    fr = fr if isinstance(fr, dict) else {}
+    if mode == "off":
+        return []
+    who = ", ".join(str(fr[k]).strip() for k in ("chat", "app", "model") if fr.get(k))
+    out = []
+    if fr.get("kind") == "test":
+        gen = f" Generation {fr['gen']}." if fr.get("gen") else ""
+        out.append(("Test from " + (who or "an unnamed sender") + "." + gen, "plain"))
+        if mode == "full" and fr.get("intended"):
+            out.append(("Intended: " + str(fr["intended"]).strip().rstrip(".") + ".", "plain"))
+    else:
+        if who:
+            out.append(("From " + who + ".", "plain"))
+        if mode == "full":
+            for k, label in (("task", "Task"), ("request", "Request")):
+                if fr.get(k):
+                    out.append((label + ": " + str(fr[k]).strip().rstrip(".") + ".", "plain"))
+    if out:
+        out.append(("· mini-chime ·", "sound:mini"))
+    return out
+
+
+def make_mini_chime(sr=24000):
+    """the second, small chime: the real message starts now"""
+    import numpy as np
+    t = np.arange(int(sr * 0.08)) / sr
+    tone = 0.12 * np.sin(2 * np.pi * 1320 * t) * np.minimum(1.0, np.minimum(t / 0.005, (0.08 - t) / 0.03))
+    return np.concatenate([np.zeros(int(sr * 0.15)), tone, np.zeros(int(sr * 0.25))]).astype(np.float32), sr
+
+
+def make_play_marker(sr=24000):
+    """the play marker: a light two-note rise, then her plain voice says «Play»"""
+    import numpy as np
+    def tone(f, d):
+        t = np.arange(int(sr * d)) / sr
+        return 0.12 * np.sin(2 * np.pi * f * t) * np.minimum(1.0, np.minimum(t / 0.005, (d - t) / 0.02))
+    return np.concatenate([np.zeros(int(sr * 0.4)), tone(660, 0.07), tone(990, 0.09), np.zeros(int(sr * 0.2))]).astype(np.float32), sr
+
+
+def make_test_chime(sr=24000):
+    """the test chime: three quick rising notes, so a test is never taken for her real work"""
+    import numpy as np
+    def tone(f, d):
+        t = np.arange(int(sr * d)) / sr
+        return 0.16 * np.sin(2 * np.pi * f * t) * np.minimum(1.0, np.minimum(t / 0.005, (d - t) / 0.02))
+    return np.concatenate([tone(660, 0.07), np.zeros(int(sr * 0.03)), tone(880, 0.07), np.zeros(int(sr * 0.03)), tone(1100, 0.1), np.zeros(int(sr * 0.2))]).astype(np.float32), sr
+
+
+GUESTS_FILE = os.path.join(ROOT, "config", "guests.json")   # guest voices (the opt-in): new, approved or blocked
+
+
+def guest_allowed(state, quiet):
+    """the rules: a blocked guest never speaks; a new one never in quiet hours; an approved one may (pure; selftested)"""
+    if state == "blocked":
+        return False
+    if state != "approved" and quiet:
+        return False
+    return True
+
+
+def guests_load():
+    try:
+        return json.load(open(GUESTS_FILE, encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def guests_save(g):
+    os.makedirs(os.path.dirname(GUESTS_FILE), exist_ok=True)
+    with open(GUESTS_FILE + ".new", "w", encoding="utf-8", newline="\n") as fh:
+        json.dump(g, fh, ensure_ascii=False, indent=1)
+    os.replace(GUESTS_FILE + ".new", GUESTS_FILE)
+
+
+GUEST_LEVELS = ("off", "asked", "sometimes", "often")   # how often a guest joins her play (the guest-voices opt-in)
+GUEST_CHANCE = {"off": 0.0, "asked": 0.0, "sometimes": 0.2, "often": 0.5}
+GUEST_VOLUMES = (50, 70, 85, 100)                         # and how loud, in percent of her own voice
+GUEST_CFG = {"level": "asked", "volume": 100}             # computer.json guest_level and guest_volume
+
+
+def guest_choose(named, guests, voices, level, quiet, roll, pick=0.0):
+    """which guest plays a play section, or None (then she plays it herself) (pure; selftested). Off: never a guest.
+    A guest a chat names plays by the rules (never a blocked one, never a new one in quiet hours), at every level but off.
+    «Now and then» and «often» let her add a guest herself to about one play in five, or one in two: only one you approved,
+    never a new one. roll and pick are two numbers in [0, 1): the chance, and which approved guest."""
+    if level not in GUEST_LEVELS or level == "off":
+        return None
+    if named:
+        if named not in voices:
+            return None
+        return named if guest_allowed((guests.get(named) or {}).get("state", "new"), quiet) else None
+    if roll >= GUEST_CHANCE.get(level, 0.0):
+        return None
+    ok = sorted(v for v, r in guests.items() if isinstance(r, dict) and r.get("state") == "approved" and v in voices)
+    return ok[min(len(ok) - 1, int(pick * len(ok)))] if ok else None
+
+
+def guest_pick(voice, voices, chat=""):
+    """the guest for a play section, or None (then she plays it herself), by the guest level; a first use is listed as
+    «new» until you approve or block it"""
+    import random
+    g = guests_load()
+    quiet = bool(QUIET_NOW["fn"] and QUIET_NOW["fn"]())
+    voice = guest_choose(voice, g, voices, GUEST_CFG["level"], quiet, random.random(), random.random())
+    if not voice:
+        return None
+    row = g.get(voice) or {"state": "new", "first": now_iso(), "uses": 0}
+    row.update(uses=int(row.get("uses", 0)) + 1, last=now_iso(), last_chat=str(chat)[:40])
+    g[voice] = row
+    guests_save(g)
+    return voice
+
+
 class Box:
     """one line at a time; each sentence is made while the one before it plays"""
     def __init__(self, eng, cap, log_path):
         self.eng, self.cap, self.log_path = eng, cap, log_path
-        self.player, self.chime, self.q, self.busy = Player(), make_chime(), queue.Queue(), False
+        self.player, self.chime, self.q, self.busy = Player(gate="speakers"), make_chime(), queue.Queue(), False
         self.cpu_bell, self.cpu_glitch = make_cpu_bell(), make_cpu_glitch()   # the sound before a line in her processor voice
         self.cpu_bell_quiet = make_cpu_bell(quiet=True)   # one low, soft bell in quiet hours
+        self._line_held, self._pending = False, False   # the worker's own state, so a failed line lets go of everything it held
         threading.Thread(target=self.worker, daemon=True).start()
 
     def cpu_sound(self):
@@ -1335,21 +1641,56 @@ class Box:
         return self.q.qsize()
 
     def worker(self):
+        """the queue's one worker: every line through _worker_loop. An error that escapes a line lets go of the line gate, clears
+        busy and marks the item done, so she never stays mute and nothing waits on her for ever"""
+        while True:
+            try:
+                self._worker_loop()
+            except Exception as e:
+                STATS["errors"].append(f"{datetime.datetime.now():%H:%M:%S} worker: " + repr(e)[:160])
+                if self._line_held:
+                    self._line_held = False
+                    self.player.line_gate.release()
+                self.busy = False
+                if self._pending:
+                    self._pending = False
+                    self.q.task_done()
+                time.sleep(0.2)
+
+    def _worker_loop(self):
+        import numpy as np
         while True:
             voice, text, chime, whisper, casual, opts, t_in = self.q.get()
+            self._pending = True
             waited = time.perf_counter() - t_in
             if opts.get("kind") == "notice" and waited > STALE_S:   # too late to matter: dropped, and said so
                 STATS["dropped"] += 1
                 SPOKEN.append({"id": opts.get("id"), "ts": datetime.datetime.now().astimezone().isoformat(timespec="seconds"), "voice": voice,
                                "chars": len(text), "done_ms": None, "skipped": True, "error": f"dropped: it waited {waited:.0f} s, too late to matter"})
                 act(opts.get("id"), state="dropped", error=f"it waited {waited:.0f} s, too late to matter")
+                self._pending = False
                 self.q.task_done()
                 continue
             self.busy = True
+            self._line_held = gate_take(self.player.line_gate, "line")   # one line at a time on the speakers, start to end
             act(opts.get("id"), state="speaking", started=now_iso(), waited_ms=round(waited * 1000))
             self.player.skip.clear()
             parts, chunks = (casual_chunks(text) if casual else sentences(text)), queue.Queue(maxsize=2)
-            act(opts.get("id"), text=text, pieces=[{"text": p, "state": "waiting"} for p in parts])   # word for word, for the page
+            roles = ["acted"] * len(parts)
+            fr = opts.get("frame") if isinstance(opts.get("frame"), dict) else None
+            if fr:   # the who-said-it frame: who, task, request (or a test's intent), the mini-chime, the message, then any play
+                head = frame_parts(fr, FRAME_MODE["mode"])
+                play = sentences(str(fr["play"])) if fr.get("play") else []
+                parts = [t for t, _ in head] + parts + (["Play."] + play if play else [])
+                roles = [r for _, r in head] + roles + (["sound:play"] + ["acted"] * len(play) if play else [])
+                gv = guest_pick(fr.get("guest"), self.eng.voices, fr.get("chat")) if play else None
+                if gv:   # a guest voice in play: its lines, then its name said by the guest and by her
+                    name = gv.split(":", 1)[-1].replace("_", " ")
+                    n = len(play)
+                    roles = roles[:-n] + ["guest:" + gv] * n
+                    parts = parts + [f"That was {name}.", f"That was {name}."]
+                    roles = roles + ["guest:" + gv, "acted"]
+            act(opts.get("id"), text=text, pieces=[{"text": p, "state": "waiting", "role": r} for p, r in zip(parts, roles)])   # word for word, for the page
             played = []
             rec = {"ts": datetime.datetime.now().astimezone().isoformat(timespec="seconds"), "voice": voice,
                    "chars": len(text), "sentences": len(parts), "whisper": whisper, "synth_ms": [], "id": opts.get("id")}
@@ -1360,7 +1701,7 @@ class Box:
                 act(opts.get("id"), device=line_dev)
             gen, gave_up = {"n": 0}, [None]
 
-            def produce(start, q, my, gen=gen, parts=parts, rec=rec, voice=voice, whisper=whisper, opts=opts):   # this line's own state, bound now
+            def produce(start, q, my, gen=gen, parts=parts, rec=rec, voice=voice, whisper=whisper, opts=opts, roles=roles):   # this line's own state, bound now
                 try:
                     for pi in range(start, len(parts)):
                         s = parts[pi]
@@ -1368,7 +1709,20 @@ class Box:
                             break
                         piece(opts.get("id"), pi, state="making")
                         t0 = time.perf_counter()
-                        a, sr = cached_synth(self.eng, voice, s, whisper, opts.get("temperature"))
+                        role = roles[pi] if pi < len(roles) else "acted"
+                        pv = PLAIN_VOICE if PLAIN_VOICE in self.eng.voices else voice
+                        if role.startswith("guest:"):
+                            a, sr = cached_synth(self.eng, role[6:], s, False, None)
+                        elif role == "sound:mini":
+                            a, sr = make_mini_chime()
+                        elif role == "sound:play":   # the marker, then her plain voice says «Play»
+                            m, sr = make_play_marker()
+                            w, sr2 = cached_synth(self.eng, pv, "Play.", False, None)
+                            a = np.concatenate([m, np.asarray(w, dtype=np.float32)]).astype(np.float32) if sr == sr2 else m
+                        elif role == "plain":
+                            a, sr = cached_synth(self.eng, pv, s, False, None)
+                        else:
+                            a, sr = cached_synth(self.eng, voice, s, whisper, opts.get("temperature"))
                         if gen["n"] != my:   # given up on: the processor has this piece now
                             return
                         rec["synth_ms"].append(round((time.perf_counter() - t0) * 1000))
@@ -1407,6 +1761,8 @@ class Box:
                     if first:
                         if opts.get("alarm"):
                             self.player.play(*make_alarm(opts["alarm"] if opts["alarm"] in ALARMS else ALARM_DEFAULT["kind"]))
+                        elif (fr or {}).get("kind") == "test":
+                            self.player.play(*make_test_chime())   # a test is never taken for her real work
                         elif line_dev == "cpu":
                             self.player.play(*self.cpu_sound())   # her CPU sound before every line in her processor voice (it stands in for the chime)
                         elif chime:
@@ -1415,8 +1771,11 @@ class Box:
                         first = False
                     next_pi = c[2] + 1
                     piece(opts.get("id"), c[2], state="playing")
-                    self.player.play(c[0], c[1])
+                    self.player.play(c[0], c[1], gain=(GUEST_CFG["volume"] / 100.0) if c[2] < len(roles) and roles[c[2]].startswith("guest:") else 1.0)   # a guest at its volume
                     played.append(c[:2])
+                    if c[2] < len(roles) and roles[c[2]] == "plain":   # good space between each spoken marker and the next piece
+                        gap = np.zeros(int(c[1] * 0.8), np.float32)
+                        self.player.play(gap, c[1]); played.append((gap, c[1]))
                     piece(opts.get("id"), c[2], state="stopped" if self.player.skip.is_set() else "done")   # a skipped piece is not «done»: «rest» starts there
                     if opts.get("pause_ms"):
                         import numpy as np
@@ -1443,7 +1802,11 @@ class Box:
                 STATS["recent"].append(per)
                 if STATS["best_s"] is None or per < STATS["best_s"]:
                     STATS["best_s"], STATS["best_free_mb"] = round(per, 2), STATS["gpu"].get("vram_free_mb")
+            if self._line_held:
+                self._line_held = False
+                self.player.line_gate.release()
             self.busy = False
+            self._pending = False
             self.q.task_done()
 
 
@@ -1457,6 +1820,12 @@ class Computer:
         if cfg.get("cpu_sound") in ("bell", "glitch"):
             CPU_SOUND["kind"] = cfg["cpu_sound"]
         QUIET_NOW["fn"] = self.quiet_now
+        if cfg.get("frame") in ("full", "short", "off"):
+            FRAME_MODE["mode"] = cfg["frame"]
+        if cfg.get("guest_level") in GUEST_LEVELS:
+            GUEST_CFG["level"] = cfg["guest_level"]
+        if cfg.get("guest_volume") in GUEST_VOLUMES:
+            GUEST_CFG["volume"] = cfg["guest_volume"]
         self.box = Box(eng, int(cfg.get("cap") or 300), log_path)
         self.recent, self.held, self.chat = {}, 0, []
         self.last_chat = time.time()
@@ -1499,6 +1868,12 @@ class Computer:
             ALARM_DEFAULT["kind"] = good["alarm_sound"]
         if good.get("cpu_sound") in ("bell", "glitch"):
             CPU_SOUND["kind"] = good["cpu_sound"]
+        if good.get("frame") in ("full", "short", "off"):
+            FRAME_MODE["mode"] = good["frame"]
+        if good.get("guest_level") in GUEST_LEVELS:
+            GUEST_CFG["level"] = good["guest_level"]
+        if good.get("guest_volume") in GUEST_VOLUMES:
+            GUEST_CFG["volume"] = good["guest_volume"]
         return {"saved": diff, "config": self.config_view()}
 
     def quiet_now(self):
@@ -1525,6 +1900,11 @@ class Computer:
         opts = style_opts(style)
         opts["kind"] = "notice"
         opts.update({k: style[k] for k in ("cap", "source") if k in style})   # a chat's request keeps its own cap
+        if isinstance(style.get("frame"), dict):   # the who-said-it frame, and any play (its guest only with the guest-voices opt-in)
+            fr = dict(style["frame"])
+            if not core.optins(self.cfg)["guest_voices"]:
+                fr.pop("guest", None)
+            opts["frame"] = fr
         return {"queued": self.box.say(v, text, chime=True, whisper=whisper, casual=casual, opts=opts), "id": opts.get("id"), "voice": v, "whisper": whisper}
 
     def monitor_loop(self):
@@ -1606,7 +1986,7 @@ class Computer:
             s, sr = self.eng.kokoro.create("Heads up, captain. The graphics card is too busy, so my full voice is running slow. "
                                                "Close or lower a game, or some browser tabs, and I'll catch up.", voice="af_nicole", speed=1.0, lang="en-us")
             import numpy as np
-            Player().play(np.asarray(s, dtype=np.float32), sr)
+            self.box.player.play(np.asarray(s, dtype=np.float32), sr, skip=threading.Event())   # through her own player: between two sounds, never over one
             act(wid, state="spoken")
         except Exception as e:
             STATS["errors"].append("warning: " + repr(e)[:160])
@@ -1661,13 +2041,24 @@ class Computer:
             self.last_chat = time.time()
             if brain_local(self.cfg) and not brain_up():
                 brain_wake(self.cfg)
-            out = self.turn(f"(A request from {who}. Say it to {self.fmt('{captain}')} in your own words, speaking straight to them.) {text}", from_page=False)
+            out = self.turn(core.request_turn(who, text, self.fmt("{captain}")), from_page=False)   # one wording with the chat lab
             style = {k: v for k, v in (body or {}).items() if k in ("mood", "intensity", "pause_ms", "alarm", "temperature")}
             style["source"], style["cap"] = "request", 1200
-            return self.announce(out["reply"], priority, None, True, style)
+            fr = dict((body or {}).get("frame") or {}) if isinstance((body or {}).get("frame"), dict) else {}
+            fr.setdefault("chat", who)   # the frame names at least the chat it came from
+            style["frame"] = fr
+            r = self.announce(out["reply"], priority, None, True, style)
+            act(r.get("id"), modules=out.get("modules"), left_out=out.get("left_out"))   # what her prompt carried, for Activity
+            return r
         except Exception as e:
             STATS["errors"].append("request: " + repr(e)[:160])
             act(next(LINE_IDS), ts=now_iso(), state="failed", source="request", out="speakers", preview=str(text)[:50], error="the brain: " + repr(e)[:100])
+            try:   # her brain failed: the message itself, plainly, so it still reaches the captain
+                fr = dict((body or {}).get("frame") or {}) if isinstance((body or {}).get("frame"), dict) else {}
+                fr.setdefault("chat", who)
+                return self.announce(core.plain_message(text), priority, None, True, {"frame": fr, "source": "request", "cap": 1200})
+            except Exception as e2:
+                STATS["errors"].append("request fallback: " + repr(e2)[:160])
 
     def ask_brain(self, message):
         b = self.cfg["brain"]
@@ -1753,6 +2144,8 @@ table{width:100%;border-collapse:collapse;font-size:12px}td{padding:3px 4px;bord
 <div class="row"><label class="f">Her voice rests after<select id="c_idle_park_s"></select></label><label class="f">Her brain sleeps after<select id="c_brain_idle_s"></select></label></div>
 <div class="row"><label class="f">Her brain lives on<select id="c_brain_gpu_layers"></select></label><button id="b_brainrs">Restart her brain now</button></div>
 <div class="row"><label class="f">Her replies (a longer one takes longer to make)<select id="c_reply_tokens"></select></label></div>
+<div class="row"><label class="f">Who-said-it frame (before a chat\u2019s request)<select id="c_frame"></select></label></div>
+<div class="small" id="budget" style="margin-top:6px">her prompt budget: loading\u2026</div>
 <div class="row vp" style="display:none"><label class="f">Her delivery (sounds she adds on her own; the voice-play opt-in)<select id="c_delivery"></select></label></div>
 <div class="row"><label class="f">Keep on disk (her history and this page’s choices; off by default)<select id="c_keep_on_disk"></select></label></div>
 <div class="small">Files: logs\\history in her folder (her lines and chat, one file a day) and config\\page.json. Audio is never saved; her settings above are always saved.</div>
@@ -1763,9 +2156,13 @@ table{width:100%;border-collapse:collapse;font-size:12px}td{padding:3px 4px;bord
 <div class="row"><button data-a="test_line">Test line</button><button data-a="cache_clear">Clear the line cache</button></div>
 <div class="row gpuonly"><button data-a="voice_cpu">Her voice to the processor</button><button data-a="voice_gpu">Back to the graphics card</button></div>
 <div id="kst" class="small" style="margin-top:6px"></div></div>
+<div class="card" id="gvcard" style="display:none"><h3>Guest voices <span class="small">heard only in play; each names itself, then Nicole names it; never a new one in quiet hours</span></h3>
+<div class="row"><label class="f">Guest voices in her play<select id="c_guest_level"></select></label><label class="f">Guest volume<select id="c_guest_volume"></select></label></div>
+<div id="guests" class="small">no guest has played yet</div></div>
 <div class="card"><h3>Opt-ins <span class="small">off unless you choose them; turning one off removes nothing</span></h3>
 <div class="row"><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="op_voice_play" style="width:auto"> Her voice-play library: the sound palette, the performer and the Sound lab</label></div>
 <div class="row"><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="op_seed_stash" style="width:auto"> The Seed Stash: a starter for small local models</label></div>
+<div class="row"><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="op_guest_voices" style="width:auto"> Guest voices in play: another voice may say a play line, then names itself</label></div>
 <div class="small">Try her plain first, then add one at a time, so you notice what each one changes. OPT-INS.bat sets the same switches.</div>
 <div id="ost" class="small" style="margin-top:6px"></div></div>
 <div class="card vp" id="labcard" style="display:none"><h3>Sound lab <span class="small">hear each of her sounds; keep the good ones in nicole\\SOUNDS.md (the voice-play opt-in)</span></h3>
@@ -1825,13 +2222,13 @@ $('rep').onclick=async()=>{const t=await (await fetch('/diag/report')).text();
  try{await navigator.clipboard.writeText(t);st.textContent='diagnostic report copied: paste it to whoever helps you'}
  catch(e){const a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();document.execCommand('copy');a.remove();st.textContent='diagnostic report copied'}};
 function fmt(s){s=Math.floor(s||0);return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')}
-async function liveHold(on){try{if(on){const h=await (await fetch('/health')).json();if(h.computer_busy&&!PAUSED){await post('/pause',{out:'speakers'});LIVEHELD=true}}
+async function liveHold(on){try{if(on){if(!PAUSED){await post('/pause',{out:'speakers'});LIVEHELD=true}}
  else if(LIVEHELD){LIVEHELD=false;await post('/resume',{out:'speakers'})}}catch(e){}}   // her live voice waits while a replay plays, then carries on
 function plStop(){if(PLID!==null&&!PL.paused){POS[PLID]=PL.currentTime;PL.pause()}}
 async function plPlay(id,fromStart){if(PLID===id&&!PL.paused){plStop();await liveHold(false);acts();return}
  plStop();if(PLID!==id){PLID=id;await new Promise(r=>{PL.onloadedmetadata=r;PL.onerror=r;PL.src='/clip/'+id+'.wav'})}
- try{PL.currentTime=fromStart?0:(POS[id]||0)}catch(e){}await liveHold(true);PL.play().catch(()=>{});acts()}
-PL.onended=()=>{delete POS[PLID];liveHold(false);acts()};
+ try{PL.currentTime=fromStart?0:(POS[id]||0)}catch(e){}await liveHold(true);PL.play().catch(()=>{liveHold(false)});acts()}
+PL.onended=()=>{delete POS[PLID];liveHold(false);acts()};PL.onerror=()=>{liveHold(false);acts()};
 function pageSave(){if(KEEP==='all')post('/page',{page:Object.assign({ca:$('ca').checked},Object.fromEntries(SR.map(k=>[k,$(k).value])))})}
 for(const k of SR)$(k).addEventListener('change',pageSave);$('ca').addEventListener('change',pageSave);
 $('c_keep_on_disk').addEventListener('change',()=>{KEEP=$('c_keep_on_disk').value;pageSave()});
@@ -1873,21 +2270,24 @@ async function loadCfg(){try{const r=await fetch('/config');if(!r.ok){$('cst').t
  fill('c_brain_idle_s',secs([60,300,1800,0]),C.brain_idle_s==null?1800:C.brain_idle_s);
  fill('c_brain_gpu_layers',[[0,'the processor (slower, no card)'],[99,'the graphics card (faster, ~2.5 GB)']],C.brain_gpu_layers==null?0:C.brain_gpu_layers);
  fill('c_reply_tokens',[[100,'short'],[150,'medium'],[300,'long']],C.reply_tokens==null?150:C.reply_tokens);
+ fill('c_guest_level',[['off','off: never a guest'],['asked','asked: only when a line names one'],['sometimes','sometimes: about one play in five'],['often','often: about one play in two']],C.guest_level||'asked');
+ fill('c_guest_volume',[[50,'50%'],[70,'70%'],[85,'85%'],[100,'100%, as loud as her']],C.guest_volume==null?100:C.guest_volume);
+ fill('c_frame',[['full','full: who, task, request, then the message'],['short','short: who, then the message'],['off','off: the message only']],C.frame||'full');
  fill('c_delivery',[['off','off: only the sounds you ask for'],['a little','a little'],['a lot','a lot']],C.delivery||'off');
  fill('c_keep_on_disk',[['off','off: memory only, gone at a restart'],['history','her lines and chat, to files'],['all','her lines and chat, and this page’s choices']],C.keep_on_disk||'off');
  KEEP=C.keep_on_disk||'off';if(KEEP==='all')fetch('/page').then(r=>r.json()).then(j=>{const p=j.page||{};for(const k of SR)if(p[k]!=null)$(k).value=p[k];if(p.ca!=null)$('ca').checked=!!p.ca}).catch(()=>{});
- const O=C.optins||{};$('op_voice_play').checked=O.voice_play===true;$('op_seed_stash').checked=O.seed_stash===true;vp(O.voice_play===true);$('ost').textContent=j.stash_ready?'':'The Seed Stash has not shipped yet: its switch is ready for it.';
+ const O=C.optins||{};$('op_voice_play').checked=O.voice_play===true;$('op_seed_stash').checked=O.seed_stash===true;$('op_guest_voices').checked=O.guest_voices===true;vp(O.voice_play===true);gvshow(O.guest_voices===true);$('ost').textContent=j.stash_ready?'':'The Seed Stash has not shipped yet: its switch is ready for it.';
  for(const mo of ch.moods){const o=document.createElement('option');o.value=o.textContent=mo;$('mo').appendChild(o)}
  }catch(e){$('cst').textContent='settings did not load: '+e}finally{restore()}}
-const NUM=['cooldown_s','idle_park_s','brain_idle_s','brain_gpu_layers','reply_tokens'];
+const NUM=['cooldown_s','idle_park_s','brain_idle_s','brain_gpu_layers','reply_tokens','guest_volume'];
 async function saveCfg(set){const r=await post('/config',{set});
  if(r.ok){const s=r.j.saved||{},k=Object.keys(s);$('cst').textContent=k.length?('saved: '+k.map(x=>x+' '+JSON.stringify(s[x][0])+' → '+JSON.stringify(s[x][1])).join(', ')):'no change';diag()}
  else{$('cst').textContent='not saved: '+(r.j.refused?('refused: '+r.j.refused.join(', ')):(r.j.error||r.status))}}
-for(const k of ['voice','quiet_mode','alarm_sound','cooldown_s','idle_park_s','brain_idle_s','brain_gpu_layers','reply_tokens','delivery','keep_on_disk','cpu_sound'])$('c_'+k).addEventListener('change',()=>{const v=$('c_'+k).value;saveCfg({[k]:NUM.includes(k)?+v:v})});
+for(const k of ['voice','quiet_mode','alarm_sound','cooldown_s','idle_park_s','brain_idle_s','brain_gpu_layers','reply_tokens','delivery','keep_on_disk','cpu_sound','frame','guest_level','guest_volume'])$('c_'+k).addEventListener('change',()=>{const v=$('c_'+k).value;saveCfg({[k]:NUM.includes(k)?+v:v})});
 function quietSave(){const a=$('c_qa').value,b=$('c_qb').value;if(a==='off'&&b==='off')saveCfg({quiet:'off'});else if(a==='off'||b==='off')$('cst').textContent='pick both times, or set both to off';else if(a===b)$('cst').textContent='the two times must differ';else saveCfg({quiet:[a,b]})}
 $('c_qa').addEventListener('change',quietSave);$('c_qb').addEventListener('change',quietSave);
 loadCfg();
-for(const n of ['voice_play','seed_stash'])$('op_'+n).addEventListener('change',()=>{const on=$('op_'+n).checked;saveCfg({optins:{[n]:on}});if(n==='voice_play')vp(on)});
+for(const n of ['voice_play','seed_stash','guest_voices'])$('op_'+n).addEventListener('change',()=>{const on=$('op_'+n).checked;saveCfg({optins:{[n]:on}});if(n==='voice_play')vp(on);if(n==='guest_voices')gvshow(on)});
 async function ctl(a,out){if(a==='cache_clear'&&!confirm('Clear all saved lines from the cache? She makes them again as she speaks.'))return;
  out.textContent='working...';const r=await post('/control',{action:a}),j=r.j;
  out.textContent=(j.done||j.error||'done')+(j.took_s!=null?' ('+j.took_s+' s)':'')+(j.id?' (line '+j.id+')':'');diag();acts()}
@@ -1899,6 +2299,14 @@ async function lab(){try{const j=await (await fetch('/palette')).json(),b=$('lab
  for(const [label,text] of items){const x=document.createElement('button');x.textContent=label;x.onclick=()=>post('/lab',{text,whisper:$('wh').value}).then(r=>{$('lst').textContent=r.ok?('saying: '+text):('refused: '+(r.j.error||r.status));acts()});b.appendChild(x)}
  }catch(e){$('lst').textContent='the sound lab did not load'}}
 for(const b of document.querySelectorAll('button[data-try]'))b.onclick=()=>post('/lab/try',{level:b.dataset.try,whisper:$('wh').value}).then(r=>{$('lst').textContent=r.ok?(b.dataset.try+': '+r.j.text):('refused: '+(r.j.error||r.status));acts()});
+async function budget(){try{const j=await (await fetch('/budget')).json();
+ $('budget').textContent='Her prompt budget: core '+(j.core==null?'not measured yet (app\\prompt_costs.py)':j.core)+' of a '+j.cap+'-token cap (her memory holds '+j.context+'); modules by need: '+(j.modules.length?j.modules.map(m=>m.name+' '+m.tokens+(m.measured?'':'~')+' ('+m.mode+')').join(', '):'none')+'. The rest is always free for your talk.'}catch(e){}}
+budget();
+let GVT=null;
+async function guests(){try{const r=await fetch('/guests');if(!r.ok)return;const g=await r.json();const box=$('guests');const ks=Object.keys(g);if(!ks.length){box.textContent='no guest has played yet';return}
+ box.textContent='';for(const v of ks){const x=g[v];const d=document.createElement('div');d.className='row';d.textContent=v+' \u00b7 '+(x.state||'new')+' \u00b7 '+(x.uses||0)+' plays'+(x.last_chat?' \u00b7 last from '+x.last_chat:'')+' ';
+  for(const s of ['approved','blocked']){const b=document.createElement('button');b.textContent=s==='approved'?'Approve':'Block';b.onclick=()=>post('/guests',{voice:v,state:s}).then(guests);d.appendChild(b)}box.appendChild(d)}}catch(e){}}
+function gvshow(on){$('gvcard').style.display=on?'':'none';clearInterval(GVT);if(on){guests();GVT=setInterval(guests,10000)}}
 function vp(on){for(const e of document.querySelectorAll('.vp'))e.style.display=on?'':'none';if(on)lab()}
 function line(who,t){const d=document.createElement('div');d.style.margin='4px 0';d.textContent=who+': '+t;$('log').appendChild(d);$('log').scrollTop=1e9}
 async function chat(){const m=$('ci').value.trim(); if(!m){st.textContent='Type something first';return} line('You',m); $('ci').value=''; st.textContent='Nicole is thinking (her brain wakes first if it was asleep)';
@@ -1985,6 +2393,19 @@ def serve(computer, port):
                 except (OSError, ValueError):
                     p = {}
                 self.reply(200, {"keep": keep_mode(), "page": page_clean(p)})
+            elif self.path == "/budget":   # the budget line on her page: her core, each module's cost and mode, the cap
+                cap, mods = core.load_modules(core.MODULES_FILE)
+                try:
+                    pc = json.load(open(os.path.join(core.NICOLE_DIR, "prompt-costs.json"), encoding="utf-8"))
+                except (OSError, ValueError):
+                    pc = {}
+                self.reply(200, {"cap": cap, "context": 4096, "core": pc.get("seed_prompt_today"), "measured_at": pc.get("measured_at"),
+                                 "modules": [{k: m[k] for k in ("name", "mode", "tokens", "measured")} for m in mods]})
+            elif self.path == "/guests":   # the guest list: each voice, its state, its uses (the guest-voices opt-in)
+                if not core.optins(computer.cfg)["guest_voices"]:
+                    self.reply(404, {"error": "guest voices come with their opt-in"})
+                    return
+                self.reply(200, guests_load())
             elif self.path == "/palette":   # the Sound lab's sounds (the voice-play opt-in)
                 if not core.optins(computer.cfg)["voice_play"]:
                     self.reply(404, {"error": "the Sound lab comes with the voice-play opt-in"})
@@ -2041,7 +2462,7 @@ def serve(computer, port):
                 w = str(body.get("whisper") or "off")
                 o = {"source": "chat", "cap": 1200, "ran_long": out["ran_long"], "tokens": out["tokens"]}   # her replies run past the 300 of a notice
                 computer.box.say(computer.voice, spoken, whisper=w == "on" or (w == "quiet" and computer.quiet_now()), casual=True, opts=o)
-                act(o.get("id"), ran_long=out["ran_long"], tokens=out["tokens"])
+                act(o.get("id"), ran_long=out["ran_long"], tokens=out["tokens"], modules=out.get("modules"), left_out=out.get("left_out"))
                 keep_chat(msg, reply, o.get("id"))   # «Keep on disk» (off by default): the exchange goes to her chat file too
                 self.reply(200, {"reply": reply, "voice": computer.voice, "missed": out["missed"], "ran_long": out["ran_long"], "tokens": out["tokens"],
                                  "box": (re.sub(r"^Box:\s*", "", out["note"].split("\n")[0])[:300] if out.get("acted") else "")})
@@ -2053,6 +2474,18 @@ def serve(computer, port):
                 who = re.sub(r"[^\w .'-]", "", str(body.get("from") or "a chat"))[:40].strip() or "a chat"
                 threading.Thread(target=computer.request, args=(who, text, "high" if body.get("priority") == "high" else "normal", body), daemon=True).start()
                 self.reply(200, {"accepted": True, "from": who})
+            elif self.path == "/guests":   # your click: approve or block a guest voice (the guest-voices opt-in)
+                if not core.optins(computer.cfg)["guest_voices"]:
+                    self.reply(404, {"error": "guest voices come with their opt-in"})
+                    return
+                v, st = str(body.get("voice") or ""), str(body.get("state") or "")
+                if v not in computer.eng.voices or st not in ("approved", "blocked", "new"):
+                    self.reply(400, {"error": "a known voice and one of: approved, blocked, new"})
+                    return
+                g = guests_load()
+                g.setdefault(v, {"first": now_iso(), "uses": 0}).update(state=st, set_at=now_iso())
+                guests_save(g)
+                self.reply(200, {"saved": {v: g[v]}})
             elif self.path in ("/pause", "/resume"):   # the page's Pause and Resume: her place is kept to a tenth of a second
                 pl = computer.box.player
                 if self.path == "/pause":
@@ -2114,7 +2547,7 @@ def serve(computer, port):
             else:
                 self.reply(404, {"error": "not found"})
 
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), H)
+    srv = StrictServer(("127.0.0.1", port), H)   # no second server beside a live one
     print(f"ship's computer on http://127.0.0.1:{port}/  ({len(computer.eng.voices)} voices, voice {computer.voice})", flush=True)
     srv.serve_forever()
 
@@ -2132,6 +2565,14 @@ def main(argv=None):
         exit_with(a.exit_with)
     cfg = load_cfg()
     os.makedirs(LOGS, exist_ok=True)
+    for _ in range(20):   # before any model loads; one just stopped may hold its lock a moment longer: up to 10 s
+        INSTANCE["lock"] = claim_instance(a.port)
+        if INSTANCE["lock"] is not None:
+            break
+        time.sleep(0.5)
+    if INSTANCE["lock"] is None:
+        print(f"another ship's computer holds port {a.port} (running or still loading); this start exits", flush=True)
+        return 3
     try:   # she is idle most of the time, so Above Normal costs nothing then, and she comes first when she speaks
         ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x00008000)
     except Exception:

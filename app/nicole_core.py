@@ -13,6 +13,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NICOLE_DIR = os.path.join(ROOT, "nicole")
 SHELF = os.path.join(NICOLE_DIR, "shelf")
 REMINDERS = os.path.join(NICOLE_DIR, "reminders.json")
+MODULES_FILE = os.path.join(NICOLE_DIR, "modules.json")   # her modules: each goes into her prompt only when a message needs it
 PERSONA = ("You are Nicole, the ship's computer: warm, witty, a little cheeky and playful. You speak out loud, so answer in one to "
            "three short sentences of plain speech, with no lists, no emoji and no markdown.")
 
@@ -127,6 +128,50 @@ def seed_messages(folder=None):
     for a, s in shots:
         out += [{"role": "user", "content": a[:1].upper() + a[1:]}, {"role": "assistant", "content": s}]
     return out
+
+
+def load_modules(path=None):
+    """her modules (29 Nov 2026): name, file, mode (off, auto, always) and trigger words, and the cap; the measured token costs
+    from prompt-costs.json (measured on this kit's own brain by app\\prompt_costs.py) where known, else an estimate from length, marked as such"""
+    path = path or MODULES_FILE
+    here = os.path.dirname(path)   # the kit: the module files and their costs live beside modules.json
+    try:
+        j = json.load(open(path, encoding="utf-8"))
+    except (OSError, ValueError):
+        return 2048, []
+    try:
+        costs = {r["piece"]: r["tokens"] for r in json.load(open(os.path.join(here, "prompt-costs.json"), encoding="utf-8")).get("rows", [])}
+    except (OSError, ValueError):
+        costs = {}
+    out = []
+    for m in j.get("modules", []):
+        p = os.path.join(here, m["file"].replace("/", os.sep))
+        try:
+            text = strip_comments(open(p, encoding="utf-8").read())
+        except OSError:
+            continue
+        key = ("shelf: " + os.path.basename(p)) if m["file"].startswith("shelf/") else (m["file"] + " (palette)" if m["file"] == "SOUNDS.md" else m["file"])
+        tok = costs.get(key)
+        out.append(dict(m, text=text, tokens=tok if tok else len(text) // 3 + 1, measured=bool(tok)))
+    return int(j.get("cap_tokens", 2048)), out
+
+
+def pick_modules(msg, modules, cap, core_tokens):
+    """the budgeted loader (29 Nov 2026): always-on
+    modules first, then auto ones whose trigger words are in the message, most hits first, while core plus modules stay under the
+    cap; returns (chosen, left out for room) (pure; selftested)"""
+    low = " " + re.sub(r"[^a-z0-9 ]+", " ", str(msg).lower()) + " "
+    def hits(m):
+        return sum(1 for t in m.get("triggers", []) if " " + t.lower() + " " in low)
+    want = [m for m in modules if m.get("mode") == "always"] + sorted(
+        [m for m in modules if m.get("mode") == "auto" and hits(m) > 0], key=lambda m: -hits(m))
+    room, chosen, left = cap - core_tokens, [], []
+    for m in want:
+        if m["tokens"] <= room:
+            chosen.append(m); room -= m["tokens"]
+        else:
+            left.append(m)
+    return chosen, left
 
 
 def squash(text):
@@ -413,7 +458,7 @@ def continuity_note(msg, history):
     vague = len(words) <= 6 or bool(VAGUE.match(str(msg).strip())) or bool(set(words) & {"it", "that", "this", "those", "them"}) and len(words) <= 12
     if not vague:
         return None
-    return f"Box: he is answering your last message, which was: «{last[:300]}». Read his words as a reply to it."
+    return f"Box: the captain is answering your last message, which was: «{last[:300]}». Read the captain's words as a reply to it."
 
 
 def meta_talk(reply):
@@ -439,12 +484,29 @@ def drop_repeats(reply, earlier):
     return " ".join(keep).strip() if any(len(squash(s).split()) >= 3 for s in keep) else str(reply)
 
 
+FILLER_WORDS = {"uh", "uhm", "um", "hm", "hmm", "mh", "m", "oh", "ah", "er", "erm", "so", "psst", "ow", "wow", "heh", "ha"}
+
+
+def content_words(text):
+    """the words of a reply that carry meaning: no tags, no hums or fillers, each stretched word cut back (pure; selftested)"""
+    return [w for w in squash(re.sub(r"\[[^\]]*\]", " ", str(text))).split() if w not in FILLER_WORDS]
+
+
 def drop_meta(reply):
-    """her reply without the sentences that talk ABOUT his request (META); when every sentence does, it is kept whole,
-    so she never goes silent (pure; selftested)"""
+    """her reply without the words that talk ABOUT the request (META). A sentence first loses only its talk-about-it words,
+    and stays when three words of meaning are left; it goes when they are not. When nothing of meaning would be left, the
+    reply is kept whole, so she never goes silent or down to a lone «Uh...» (pure; selftested)"""
     sents = re.split(r"(?<=[.!?])\s+", str(reply).strip())
-    keep = [s for s in sents if not META.search(s)]
-    return " ".join(keep).strip() if any(re.search(r"[A-Za-z]{2}", re.sub(r"\[[^\]]*\]", "", s)) for s in keep) else str(reply)
+    keep = []
+    for s in sents:
+        if not META.search(s):
+            keep.append(s); continue
+        t = META.sub("", s)
+        t = re.sub(r"\s*,\s*([.!?…])", r"\1", t)
+        t = re.sub(r"\s{2,}", " ", t).strip(" ,;-")
+        if len(content_words(t)) >= 3:
+            keep.append(t)
+    return " ".join(keep).strip() if len(content_words(" ".join(keep))) >= 3 else str(reply)
 
 
 def trim_to_sentence(text):
@@ -514,9 +576,81 @@ def drop_echo(msg, reply):
     import difflib
     parts = re.split(r"(?<=[.!?])\s+", str(reply).strip(), maxsplit=1)
     body = re.sub(r"^\(A request from [^)]*\)\s*", "", str(msg))
+    if parts and parts[0].rstrip().endswith(("...", "…")):   # «The Seed Stash...» trails into her answer: her lead-in, never an echo
+        return reply
     if len(parts) == 2 and difflib.SequenceMatcher(None, squash(parts[0]), squash(body)).ratio() > 0.7:
         return parts[1]
     return reply
+
+
+def request_turn(who, text, captain="the captain"):
+    """a chat's request as her brain reads it: one wording for the ship's computer and the chat lab, so a test asks what the
+    computer asks"""
+    return f"(A request from {who}. Say it to {captain} in your own words, speaking straight to them.) {text}"
+
+
+TOPIC_STOP = {"tell", "rook", "captain", "commander", "her", "their", "say", "him", "his", "one", "short", "sentence", "sentences", "that", "the", "and", "are", "was", "were",
+              "this", "these", "those", "for", "with", "you", "your", "our", "please", "now", "just", "know", "let", "quick", "quickly",
+              "brief", "briefly", "line", "word", "words", "about", "from", "chat", "request", "own", "speaking", "straight", "ask",
+              "remind", "them", "they", "there", "here", "what", "when", "how", "has", "have", "been", "will", "can", "all", "out",
+              "not", "yes", "does", "did", "its", "it's", "then", "than", "but", "also", "very", "really", "some", "any", "who"}
+
+
+def topic_words(text):
+    """the words of meaning in a request or a reply, each cut to its first five letters (voices -> voice): no frame, no tags,
+    no fillers, nothing of under three letters, none of TOPIC_STOP (pure; selftested)"""
+    body = re.sub(r"^\(A request from [^)]*\)\s*", "", str(text))
+    stop = {squash(s) for s in TOPIC_STOP}   # the words are squashed (rook -> rok), so the stop words must be too
+    return {w[:5] for w in content_words(body) if len(w) >= 3 and w not in stop}
+
+
+def off_topic(req, reply):
+    """a chat's request whose reply shares no word of meaning with it: «guest voices are ready» answered with «Ava and Benny's
+    laughs fill the air...». A request with under two words of meaning is never judged (pure; selftested)"""
+    want = topic_words(req)
+    return len(want) >= 2 and not (want & topic_words(reply))
+
+
+def topic_cover(req, reply):
+    """how much of a chat's request her reply carries: the share of the request's words of meaning found in the reply, 1.0
+    when the request has under two of them (never judged) (pure; selftested)"""
+    want = topic_words(req)
+    return 1.0 if len(want) < 2 else len(want & topic_words(reply)) / len(want)
+
+
+SCAFFOLD = re.compile(r"(?i)\(\s*a request from [^)]*\)\s*|\bthat was not the message\.?\s*"
+                      r"|\bsay (?:it|this) to [a-z' ]{1,30}? now\b[^:]{0,90}:\s*|\(\s*(?:rook|captain)\s*:[^)]{0,200}\)\s*")
+
+
+def drop_scaffold(text, req=None):
+    """her reply without the frame or the retry's words read back: «(A request from the build chat)», «That was not the message.»,
+    «Say it to the captain now, in your own words:», all seen in the chat lab on 29 Nov 2026 (pure; selftested)"""
+    t = SCAFFOLD.sub("", str(text))
+    m = re.match(r"\(A request from (.+?)\. Say it to ", str(req or ""))
+    if m:   # the frame read back without its brackets, by this request's own sender only: «A request from a friend is waiting» stays
+        t = re.sub(r"(?i)(?:^|(?<=[\"“]))\s*a request from " + re.escape(m.group(1)) + r"\s*[.:]\s*", "", t)
+    t = re.sub(r'(?:^|(?<=\s))["“]["”](?=\s|$)\s*(?:[-–—]\s*)?', "", t)   # an empty «""» left where a «Box:» line was cleared; «"yes" "no"» stays
+    return re.sub(r"\s{2,}", " ", t).strip()
+
+
+def thin_reply(req, reply):
+    """a reply too thin to carry a chat's request: under three words of meaning, or under as many as the request itself has
+    («Say hi.» answered «Hi, captain!» stands) (pure; selftested)"""
+    return len(content_words(reply)) < min(3, max(1, len(topic_words(req))))
+
+
+def plain_message(req):
+    """a chat's request said plainly, when her brain missed it twice: the asking words go, the message
+    stays. «Tell the captain in one short sentence that guest voices are ready.» -> «Guest voices are ready.»; a request it cannot
+    plainly turn round is said as written, after «The message:» (pure; selftested)"""
+    t = re.sub(r"^\(A request from [^)]*\)\s*", "", str(req)).strip()
+    s = re.sub(r"(?i)^(please\s+)?(tell|let|remind|inform)\s+(rook|him|her|them|the captain|captain|the commander|commander)(\s+know)?\b[\s,:]*", "", t)
+    s = re.sub(r"(?i)^in\s+(one|a|two)\s+(short\s+)?(sentence|line)s?\s*,?\s*", "", s)
+    s = re.sub(r"(?i)^(that|about)\s+", "", s).strip()
+    if not s or s == t and re.match(r"(?i)(ask|say|tell|let|remind)\b", t):
+        s = "The message: " + t
+    s = s[:1].upper() + s[1:]
+    return s if re.search(r"[.!?]$", s) else s + "."
 
 
 def request_misses(req, reply):
@@ -657,7 +791,9 @@ def reply_budget(computer, performing=False):
 # ---------- the kit's own: opt-ins, her shelf, the box's actions and one turn with her brain ----------
 OPTINS = {"voice_play": "her voice-play library: the sound palette (nicole\\SOUNDS.md), the performer (sound tags, stretched words, "
                         "emphasis) and the Sound lab on her page",
-          "seed_stash": "the Seed Stash: a starter for small local models (nicole\\seed-stash\\), read into her seed"}
+          "seed_stash": "the Seed Stash: a starter for small local models (nicole\\seed-stash\\), read into her seed",
+          "guest_voices": "guest voices in play: after her message, a play line may be said by another voice, which names itself "
+                          "and is named by her; a new one never in quiet hours, and you approve or block each (config\\guests.json)"}
 STASH_DIR = os.path.join(NICOLE_DIR, "seed-stash")
 STASH_CAP = 6000
 
@@ -729,7 +865,7 @@ def do_intent(it, folder=None, status=None, set_config=None):
     return ""
 
 
-def nicole_turn(msg, history, brain, cfg=None, from_page=True, folder=None, fill=None, status=None, set_config=None):
+def nicole_turn(msg, history, brain, cfg=None, from_page=True, folder=None, fill=None, status=None, set_config=None, trace=None):
     """one turn with her brain, as in the speak box it was built in: the box's action first (the page only), what she really
     has about a topic asked after, a vague reply read against her last message, her seed with its examples as real
     exchanges, the check for every asked part with one more try, talk ABOUT the request dropped, nothing she said just now
@@ -757,44 +893,93 @@ def nicole_turn(msg, history, brain, cfg=None, from_page=True, folder=None, fill
            else "\n\nConfirm it to the captain in one or two short sentences, in your own words." if note else "")
     turn = list(history or []) + [{"role": "user", "content": msg + (f"\n\n({note})" if note else "") + ask}]
     head = [dict(m, content=fill(m["content"])) for m in seed_messages(folder)]
+    cap, mods = load_modules(os.path.join(folder, "modules.json"))
+    mods = [m for m in mods if not (m["file"] == "SOUNDS.md" and not on["voice_play"])]   # the palette belongs to the voice-play opt-in
+    core_tokens = len(head[0]["content"]) // 3 + 1
+    try:
+        core_tokens = int(json.load(open(os.path.join(folder, "prompt-costs.json"), encoding="utf-8")).get("seed_prompt_today") or core_tokens)
+    except (OSError, ValueError, TypeError):
+        pass
+    chosen, left = pick_modules(msg, mods, cap, core_tokens)
+    if chosen:   # the budgeted loader: only the modules this message needs, inside her cap
+        head = [dict(head[0], content=head[0]["content"] + "".join(f"\n\n## {m['name']} (background)\n{fill(m['text'])}" for m in chosen))] + head[1:]
     if on["seed_stash"]:
         st = stash_text(os.path.join(folder, "seed-stash"))
         if st:
             head[0] = dict(head[0], content=head[0]["content"] + "\n\n## Your Seed Stash\n" + fill(st))
     items = asked_items(msg)
+    if trace is not None:   # the chat lab: every stage, so a fault names the stage where it starts
+        trace.update(system_chars=len(head[0]["content"]), modules=[m["name"] for m in chosen], left_out=[m["name"] for m in left],
+                     sent=turn[-1]["content"], history_turns=len(history or []), items=[str(i) for i in items], note=note)
 
     def problems(r):   # every asked part; for a chat's request also its own words, and a question when it asks one
         return (missing_parts(items, r) + ([] if from_page else request_misses(msg, r))
-                + (["doing it instead of talking about it"] if meta_talk(r) else []))
+                + (["doing it instead of talking about it"] if meta_talk(r) else [])
+                + (["the request's own message"] if not from_page and (topic_cover(msg, r) < 0.5 or thin_reply(msg, r)) else [])
+                + (["an answer in words"] if from_page and not str(r).strip() else []))   # off topic, or cleared to nothing
     budget = reply_budget(types.SimpleNamespace(cfg=cfg), bool(items))
 
-    def say(messages):
-        text, finish, tokens = brain(messages, budget)
-        return speech_only(trim_to_sentence(text) if finish == "length" else text), {"finish": finish, "tokens": tokens}
+    def say(messages, n=None):
+        text, finish, tokens = brain(messages, n or budget)
+        return speech_only(trim_to_sentence(text) if finish == "length" else text), {"finish": finish, "tokens": tokens, "raw": text}
     reply, info = say(head + turn)
-    reply = drop_echo(msg, reply)
+    reply = drop_scaffold(drop_echo(msg, reply), msg)
     miss = problems(reply)
-    if any(m.startswith(("a question", "your own words", "doing it")) or (m.startswith('"') and " " in m) for m in miss):
-        again, info2 = say(head + turn + [{"role": "assistant", "content": reply},
-                                          {"role": "user", "content": ("Don't describe or discuss what I asked. Just do it, right now, as yourself. " if "doing it instead of talking about it" in miss else "")
-                                           + "Try once more, and this time include " + " and ".join(m for m in miss if not m.startswith("doing it")) + "."}])
-        again = drop_echo(msg, again)
-        miss2 = problems(again)
-        if len(miss2) < len(miss):
-            reply, miss, info = again, miss2, info2
-    if meta_talk(reply):   # still talking about it after the retry: those sentences go, the doing stays
+    if trace is not None:
+        trace.update(first_raw=info.get("raw"), first=reply, first_missed=list(miss), first_finish=info.get("finish"), budget=budget)
+    if any(m.startswith(("a question", "your own words", "doing it", "the request's", "an answer")) or (m.startswith('"') and " " in m) for m in miss):
+        if "the request's own message" in miss:   # the message itself, short: a one-line message needs no long budget
+            retry, budget2 = "Say it to " + fill("{captain}") + " now, in your own words: " + plain_message(msg), min(budget, 120)
+        else:
+            want = [m for m in miss if not m.startswith("doing it")]
+            retry = (("Don't describe or discuss what I asked. Just do it, right now, as yourself. " if "doing it instead of talking about it" in miss else "")
+                     + (("Try once more, and this time include " + " and ".join(want) + ".") if want else "Try once more.")).strip()
+            budget2 = budget
+        try:
+            again, info2 = say(head + turn + [{"role": "assistant", "content": reply}, {"role": "user", "content": retry}], budget2)
+        except Exception as e:   # a retry that fails keeps the first reply
+            again = None
+            if trace is not None:
+                trace["retry_error"] = repr(e)[:160]
+        if again is not None:
+            again = drop_scaffold(drop_echo(msg, again), msg)
+            miss2 = problems(again)
+            if trace is not None:
+                trace.update(retry_raw=info2.get("raw"), retry=again, retry_missed=list(miss2), retry_kept=len(miss2) < len(miss))
+            if len(miss2) < len(miss):
+                reply, miss, info = again, miss2, info2
+    raw_reply = reply   # her own words before the clean-up filters: given back below if the filters leave only fillers
+    if meta_talk(reply):   # still talking about it after the retry: the talk-about-it words go, the doing stays
         reply = drop_meta(reply)
+        if trace is not None:
+            trace["after_drop_meta"] = reply
     reply = drop_repeats(reply, [m["content"] for m in (history or []) if m.get("role") == "assistant"][-2:]
                          + [m["content"] for m in head if m.get("role") == "assistant"])
+    if trace is not None:
+        trace["after_drop_repeats"] = reply
+    if len(content_words(reply)) < 3 <= len(content_words(raw_reply)):   # cut down to fillers: her own words back
+        reply = raw_reply
+        if trace is not None:
+            trace["fallback_raw"] = True
+    if not from_page and (off_topic(msg, reply) or thin_reply(msg, reply)):   # missed twice: the message itself, plainly; last, so nothing undoes it
+        reply = plain_message(msg)
+        if trace is not None:
+            trace["fallback_request"] = True
+    elif from_page and not reply.strip():   # cleared to nothing twice: an honest line, never a lone «Uh...»
+        reply = "Sorry, captain, I lost my words there. Could you ask me again?"
+        if trace is not None:
+            trace["fallback_page"] = True
     if on["voice_play"]:   # the performer: every asked sound, in the asker's order (the voice-play opt-in)
         pal = load_palette(os.path.join(folder, "SOUNDS.md"))
         reply = perform(reply, re.sub(r"^\(A request from [^)]*\)\s*", "", msg), str(cfg.get("delivery") or "off"), pal)
     miss = problems(reply)
+    if trace is not None:
+        trace.update(after_perform=reply, delivery=str(cfg.get("delivery") or "off"), final_missed=list(miss))
     if history is not None and from_page:
         history.extend([{"role": "user", "content": msg + (f"\n\n({note[:300]})" if note else "")}, {"role": "assistant", "content": reply}])
         del history[:-8]   # a 3B brain drifts with a long chat behind it: the last 4 exchanges
     return {"reply": reply, "missed": miss, "note": note, "acted": acted, "items": len(items), "ran_long": info.get("finish") == "length",
-            "tokens": info.get("tokens"), "budget": budget}
+            "tokens": info.get("tokens"), "budget": budget, "modules": [m["name"] for m in chosen], "left_out": [m["name"] for m in left]}
 
 
 def selftest():
@@ -829,10 +1014,30 @@ def selftest():
     chk("drop meta", drop_meta("Ohhh, captain! Let's dive into some playful language here. [laugh] Psst... I keep a spare chime.")
         == "Ohhh, captain! [laugh] Psst... I keep a spare chime.")
     chk("drop meta whole", drop_meta("Let's dive into your request.") == "Let's dive into your request.")
+    chk("drop meta keeps the doing", drop_meta("Uh... Guest voices are ready, just as you asked.") == "Uh... Guest voices are ready.")
+    chk("drop meta never down to a filler", drop_meta("Uh... Let's dive into your request.") == "Uh... Let's dive into your request.")
+    chk("content words", content_words("Uuuuhm... Sooo... [gasp] oh!") == [] and content_words("Guest voices are ready.") == ["guest", "voices", "are", "ready"])
+    mods = [{"name": "TT", "mode": "auto", "triggers": ["tt", "tenets"], "tokens": 135}, {"name": "big", "mode": "auto", "triggers": ["tt"], "tokens": 1041},
+            {"name": "off", "mode": "off", "triggers": ["tt"], "tokens": 10}, {"name": "always", "mode": "always", "triggers": [], "tokens": 50}]
+    ch, lf = pick_modules("what are the TT tenets about?", mods, 2048, 1011)
+    chk("modules by need", [m["name"] for m in ch] == ["always", "TT"] and [m["name"] for m in lf] == ["big"])
+    chk("echo lead-in kept", drop_echo("The Seed Stash?", "The Seed Stash... it waits for whoever finds it.") == "The Seed Stash... it waits for whoever finds it.")
+    rq = request_turn("the build chat", "Tell the captain in one short sentence that guest voices are ready.")
+    chk("request turn", rq.startswith("(A request from the build chat. Say it to the captain") and topic_words(rq) >= {"guest", "voice", "ready"})
+    chk("off topic", off_topic(rq, "Ava and Benny's laughs fill the air, captain!") and not off_topic(rq, "Guest voices are ready, captain."))
+    chk("topic cover", topic_cover(rq, "Guest voices are ready.") == 1.0 and topic_cover(rq, "Ready!") < 0.5 and topic_cover("(A request from x) Hi.", "Yo.") == 1.0)
+    chk("scaffold dropped", drop_scaffold("(A request from the build chat) That was not the message. Say it to Commander now, in your own words: Guest voices are ready.") == "Guest voices are ready.")
+    chk("scaffold, the frame unbracketed, by its own sender only", drop_scaffold("A request from the build chat. Guest voices are ready.", rq) == "Guest voices are ready."
+        and drop_scaffold("A request from a friend is waiting.", rq) == "A request from a friend is waiting.")
+    chk("scaffold, an empty quote pair only", drop_scaffold('"" Ready.', rq) == "Ready." and drop_scaffold('"yes" "no"', rq) == '"yes" "no"')
+    chk("thin reply", not thin_reply(request_turn("x", "Say hi."), "Hi, captain!") and thin_reply(rq, "Ready!"))
+    chk("scaffold twin kept", drop_scaffold("Guest voices are ready, captain.") == "Guest voices are ready, captain.")
+    chk("plain message", plain_message(rq) == "Guest voices are ready." and plain_message("(A request from x) Ask the captain about tea").startswith("The message: Ask"))
+    chk("modules none for talk", [m["name"] for m in pick_modules("hey, how was your morning?", mods, 2048, 1011)[0]] == ["always"])
     chk("repeats", drop_repeats("Systems are green and steady. Want a little song?", ["Systems are green and steady."]) == "Want a little song?")
     chk("repeats whole", drop_repeats("Systems are green and steady.", ["Systems are green and steady."]) == "Systems are green and steady.")
     chk("line cap", line_cap({"cap": 1200}, 300) == 1200 and line_cap(None, 300) == 300 and line_cap({"cap": "x"}, 300) == 300)
-    chk("optins off", optins({}) == {"voice_play": False, "seed_stash": False} and optins({"optins": {"voice_play": "yes"}})["voice_play"] is False)
+    chk("optins off", optins({}) == {"voice_play": False, "seed_stash": False, "guest_voices": False} and optins({"optins": {"voice_play": "yes"}})["voice_play"] is False)
     chk("optins on", optins({"optins": {"voice_play": True}})["voice_play"] is True)
     td = tempfile.mkdtemp(prefix="nicole-core-")
     try:
@@ -853,7 +1058,7 @@ def selftest():
             return "Let's dive into your request. Hi there, captain! [laugh] The moon hums.", "stop", 12
         h = []
         r = nicole_turn("tell me about the third moon", h, brain, {"reply_tokens": 100}, folder=td, fill=lambda s: s.replace("{captain}", "Commander"))
-        chk("turn reply", r["reply"] == "[laugh] The moon hums." and r["budget"] == 100 and len(h) == 2)
+        chk("turn reply", r["reply"] == "[laugh] The moon hums." and r["budget"] == 100 and len(h) == 2 and r["modules"] == [] and r["left_out"] == [])
         chk("turn seed", seen[0][0][0]["content"].startswith("You are Nicole, fond of Commander.") and "hums at night" in seen[0][0][-1]["content"])
         r2 = nicole_turn("laugh twice", None, lambda m, n: ("Okay, captain.", "stop", 3), {"optins": {"voice_play": True}}, folder=td)
         chk("turn performer on", "[laugh]" in r2["reply"])
@@ -870,6 +1075,39 @@ def selftest():
         seen.clear()
         nicole_turn("hi", [], brain, {}, folder=td)
         chk("stash off", "Seed Stash" not in seen[0][0][0]["content"])
+        json.dump({"cap_tokens": 2048, "modules": [{"name": "Moon", "file": "shelf/Moon.md", "mode": "auto", "triggers": ["moon"]},
+                                                    {"name": "Palette", "file": "SOUNDS.md", "mode": "auto", "triggers": ["moon"]}]},
+                  open(os.path.join(td, "modules.json"), "w", encoding="utf-8"))
+        open(os.path.join(td, "SOUNDS.md"), "w", encoding="utf-8").write("# sounds\n")
+        seen.clear()
+        rm = nicole_turn("sing about the moon", [], brain, {}, folder=td)
+        chk("turn module by need", rm["modules"] == ["Moon"] and "## Moon (background)" in seen[0][0][0]["content"] and "Palette" not in seen[0][0][0]["content"])
+        rl = nicole_turn("say the build is done", None, lambda m, n: ("Uh... Let's dive into your request. Sooo...", "stop", 5), {}, from_page=False, folder=td)
+        chk("turn never down to a filler", len(content_words(rl["reply"])) >= 3)
+        tr, asked, budgets = {}, [], []
+        def offb(m, n):
+            asked.append(m[-1]["content"])
+            budgets.append(n)
+            return ("Ava and Benny's laughs fill the air, captain!", "stop", 9)
+        ro = nicole_turn(request_turn("the build chat", "Tell the captain in one short sentence that guest voices are ready."), None, offb, {},
+                         from_page=False, folder=td, fill=lambda s: s.replace("{captain}", "Commander"), trace=tr)
+        chk("turn request off topic: retry with the plain message", len(asked) == 2 and asked[1] == "Say it to Commander now, in your own words: Guest voices are ready.")
+        chk("turn request fallback", ro["reply"] == "Guest voices are ready." and tr.get("fallback_request") is True and tr.get("first_raw"))
+        chk("turn retry short", budgets == [150, 120])
+        calls = []
+        def flaky(m, n):
+            calls.append(n)
+            if len(calls) == 2:
+                raise RuntimeError("the brain went away")
+            return ("Ava and Benny's laughs fill the air, captain!", "stop", 9)
+        tr2 = {}
+        rf = nicole_turn(request_turn("the build chat", "Tell the captain that guest voices are ready."), None, flaky, {}, from_page=False, folder=td, trace=tr2)
+        chk("turn retry fails: first reply kept, then the plain message", rf["reply"] == "Guest voices are ready." and "retry_error" in tr2)
+        ron = nicole_turn(request_turn("the build chat", "Tell the captain that guest voices are ready."), None, lambda m, n: ("Guest voices are ready, Commander!", "stop", 6), {},
+                          from_page=False, folder=td)
+        chk("turn request on topic twin", ron["reply"] == "Guest voices are ready, Commander!")
+        rp = nicole_turn("hello there", [], lambda m, n: ("[laugh]", "stop", 2), {}, folder=td)
+        chk("turn page empty: an honest line", rp["reply"].startswith("[laugh]") or rp["reply"].startswith("Sorry, captain"))
     finally:
         shutil.rmtree(td, ignore_errors=True)
     print("selftest:", "PASS" if ok else "FAIL " + ", ".join(fails))

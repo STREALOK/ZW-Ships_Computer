@@ -14,6 +14,7 @@ Options (after INSTALL.bat, e.g.  INSTALL.bat -Brain github):
   -DryRun                   show the plan and the space it needs, change nothing
   -VoicePlay ask|yes|no     her voice-play library, an opt-in (ask: the installer asks, No by default)
   -SeedStash ask|yes|no     the Seed Stash, an opt-in, once it ships in the kit (ask: as above)
+  -GuestVoices ask|yes|no   guest voices in play, an opt-in (ask: as above)
 Made by Rook and Claudia, 2026. MIT licence.
 #>
 param(
@@ -21,6 +22,7 @@ param(
   [ValidateSet('local', 'github', 'none')][string]$Brain = 'local',
   [ValidateSet('ask', 'yes', 'no')][string]$VoicePlay = 'ask',
   [ValidateSet('ask', 'yes', 'no')][string]$SeedStash = 'ask',
+  [ValidateSet('ask', 'yes', 'no')][string]$GuestVoices = 'ask',
   [string]$ModelSource = '',
   [switch]$NoPlugin,
   [switch]$NoStart,
@@ -166,6 +168,8 @@ if (Test-Path -LiteralPath (Join-Path $Kit 'nicole\seed-stash\START.md')) {
   $on = 'off'; if (Ask-OptIn 'the Seed Stash (a starter for small local models)' $SeedStash) { $on = 'on' }
   & $py (Join-Path $Kit 'app\optin.py') seed_stash $on
 } else { Say 'The Seed Stash opt-in comes in a later version of the kit (then: OPT-INS.bat).' }
+$on = 'off'; if (Ask-OptIn 'guest voices in play (another voice may say a play line, then names itself; you approve or block each)' $GuestVoices) { $on = 'on' }
+& $py (Join-Path $Kit 'app\optin.py') guest_voices $on
 
 # 6. GitHub brain: the token, stored for this Windows user only (DPAPI)
 $home2 = Join-Path $env:LOCALAPPDATA 'ZW-ShipsComputer'

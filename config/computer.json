@@ -1,5 +1,5 @@
 {
- "_help": "The ship's computer's settings. Most of them are on her page (http://127.0.0.1:8765/, the Settings card: saved here and live at once); or edit, save, then restart her (STOP.bat, then START.bat). Quiet hours: a pair such as [\"23:00\", \"08:00\"], or null for none; quiet_mode hold (notices wait, counted for the morning), whisper, or silent. Urgent notices always speak. idle_park_s: her acted voice rests in the PC's memory after this many quiet seconds (0 = never). brain_idle_s: the local brain stops after this many seconds without a chat (0 = never); the next chat wakes it. brain_on_start true starts the brain with her, as before. reply_tokens: her replies, 100 short, 150 medium, 300 long. keep_on_disk: off (memory only, the default), history (her lines and chat to logs\\history), all (and her page's choices to config\\page.json). optins: each off unless chosen (her page's Opt-ins card, or OPT-INS.bat): voice_play is her voice-play library (nicole\\SOUNDS.md, the performer, the Sound lab; delivery then sets the sounds she adds on her own), seed_stash the Seed Stash.",
+ "_help": "The ship's computer's settings. Most of them are on her page (http://127.0.0.1:8765/, the Settings card: saved here and live at once); or edit, save, then restart her (STOP.bat, then START.bat). Quiet hours: a pair such as [\"23:00\", \"08:00\"], or null for none; quiet_mode hold (notices wait, counted for the morning), whisper, or silent. Urgent notices always speak. idle_park_s: her acted voice rests in the PC's memory after this many quiet seconds (0 = never). brain_idle_s: the local brain stops after this many seconds without a chat (0 = never); the next chat wakes it. brain_on_start true starts the brain with her, as before. reply_tokens: her replies, 100 short, 150 medium, 300 long. keep_on_disk: off (memory only, the default), history (her lines and chat to logs\\history), all (and her page's choices to config\\page.json). optins: each off unless chosen (her page's Opt-ins card, or OPT-INS.bat): voice_play is her voice-play library (nicole\\SOUNDS.md, the performer, the Sound lab; delivery then sets the sounds she adds on her own), seed_stash the Seed Stash. cpu_sound: the sound before a line in her processor voice, bell or glitch (the watchdog moves her acted voice to the processor when the graphics card is full for 3 s).",
  "captain": "Commander",
  "voice": "c:nicole",
  "fallback_voice": "k:af_nicole",
@@ -10,6 +10,7 @@
  "greet_on_start": true,
  "cap": 300,
  "alarm_sound": "warm",
+ "cpu_sound": "bell",
  "idle_park_s": 60,
  "brain_idle_s": 300,
  "brain_on_start": false,

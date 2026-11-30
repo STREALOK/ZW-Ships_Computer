@@ -5,6 +5,7 @@
 // the plugin starts the ship's computer with Observatory, and the computer stops itself when Observatory closes.
 // If the ship's computer can't be reached, the line is spoken by Windows' own voice instead (a setting, on by default).
 // Everything stays on 127.0.0.1. Made by Rook and Claudia, 2026. MIT licence.
+// v0.6.1: a callout may carry an "id"; its rank is keyed by that id, by its match words when it has none.
 // v0.6.0: each find carries source, prefix, rank (1-10) and the body's distance, so the speak box can gather a burst, rank it
 //         and read the nearest first; a Pace setting (steady, casual, auto); {body} in callouts; the journal tracked for
 //         distance, first footfall, genera and analysed scans; a before-you-jump reminder of valuable signals left unscanned,
@@ -199,6 +200,7 @@ namespace ObservatoryNicole
         public string Voice { get; set; }
         public int? Pause_ms { get; set; }
         public int? Rank { get; set; }
+        public string Id { get; set; }
     }
 
     public class NicoleNotifier : IObservatoryNotifier, IObservatoryWorker
@@ -229,7 +231,7 @@ namespace ObservatoryNicole
         };
         public string Name => "Nicole (ship's computer)";
         public string ShortName => "Nicole";
-        public string Version => "0.6.0";
+        public string Version => "0.6.1";
         public PluginUI PluginUI => ui ??= new PluginUI(PluginUI.UIType.Panel, new StatusPanel());
         public object Settings
         {
@@ -508,7 +510,8 @@ namespace ObservatoryNicole
             int r = rule?.Rank ?? 5;
             try
             {
-                string key = rule == null ? null : (!string.IsNullOrWhiteSpace(rule.Match) ? rule.Match : string.Join("+", rule.All ?? new List<string>()));
+                string key = rule == null ? null : !string.IsNullOrWhiteSpace(rule.Id) ? rule.Id
+                    : (!string.IsNullOrWhiteSpace(rule.Match) ? rule.Match : string.Join("+", rule.All ?? new List<string>()));
                 string p = Path.Combine(Home, "priorities.json");
                 if (key != null && File.Exists(p))
                 {

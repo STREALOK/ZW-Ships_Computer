@@ -5,6 +5,8 @@
 // the plugin starts the ship's computer with Observatory, and the computer stops itself when Observatory closes.
 // If the ship's computer can't be reached, the line is spoken by Windows' own voice instead (a setting, on by default).
 // Everything stays on 127.0.0.1. Made by Rook and Claudia, 2026. MIT licence.
+// v0.6.3: the reminder never drops a genus the values table lacks or marks incomplete: it is named as «value not known yet»,
+//         after the signals known to be worth it.
 // v0.6.2: «Speak notices no callout matches» (vanilla callouts), on by default; off, only callouts that match a rule are spoken.
 // v0.6.1: a callout may carry an "id"; its rank is keyed by that id, by its match words when it has none.
 // v0.6.0: each find carries source, prefix, rank (1-10) and the body's distance, so the speak box can gather a burst, rank it
@@ -235,7 +237,7 @@ namespace ObservatoryNicole
         };
         public string Name => "Nicole (ship's computer)";
         public string ShortName => "Nicole";
-        public string Version => "0.6.2";
+        public string Version => "0.6.3";
         public PluginUI PluginUI => ui ??= new PluginUI(PluginUI.UIType.Panel, new StatusPanel());
         public object Settings
         {
@@ -630,7 +632,7 @@ namespace ObservatoryNicole
         {
             string path = Path.Combine(Home, "bio-values.json");
             if (!File.Exists(path)) return;
-            var genera = new Dictionary<string, (double max, double maxff)>(StringComparer.OrdinalIgnoreCase);
+            var genera = new Dictionary<string, (double max, double maxff, bool complete)>(StringComparer.OrdinalIgnoreCase);
             double minFF = 5e6, minPlain = 1e7;
             try
             {
@@ -640,7 +642,8 @@ namespace ObservatoryNicole
                     foreach (var g in gs.EnumerateObject())
                     {
                         double num(string k) => g.Value.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : 0;
-                        genera[g.Name] = (num("max_value"), Math.Max(num("max_value_first_footfall"), num("max_value")));
+                        bool complete = g.Value.TryGetProperty("complete", out var cv) && cv.ValueKind == JsonValueKind.True;
+                        genera[g.Name] = (num("max_value"), Math.Max(num("max_value_first_footfall"), num("max_value")), complete);   // a null bonus reads as none
                     }
                 if (root.TryGetProperty("thresholds", out var th) && th.ValueKind == JsonValueKind.Object)
                 {
@@ -649,21 +652,26 @@ namespace ObservatoryNicole
                 }
             }
             catch (Exception e) { NicoleState.Add("Reminder", "").Set("could not read bio-values.json: " + Short(e.Message)); return; }
-            var rows = new List<(BodyInfo b, string genus, double worth)>();
+            // a genus the table lacks, or one it marks incomplete and below the line, is never «not worth it»: its max is only a
+            // floor, so it is named as «value not known yet», after the ones known to be worth it
+            var rows = new List<(BodyInfo b, string genus, double worth, bool known)>();
             lock (bioLock)
                 foreach (var b in bodies.Values)
                     foreach (var g in b.Genera)
                     {
-                        if (b.Done.Contains(g) || !genera.TryGetValue(g, out var v)) continue;
+                        if (b.Done.Contains(g)) continue;
                         bool ff = b.Footfalled == false;
+                        if (!genera.TryGetValue(g, out var v)) { rows.Add((b, g, 0, false)); continue; }
                         double worth = ff ? v.maxff : v.max;
-                        if (worth >= (ff ? minFF : minPlain)) rows.Add((b, g, worth));
+                        if (worth >= (ff ? minFF : minPlain)) rows.Add((b, g, worth, true));
+                        else if (!v.complete) rows.Add((b, g, worth, false));
                     }
             if (rows.Count == 0) return;
-            var best = rows.OrderByDescending(x => x.worth).ThenBy(x => x.b.Distance ?? double.MaxValue).ToList();
-            string list = string.Join(" ", best.Take(4).Select(x =>
-                $"{x.b.Short}, {x.genus}, up to {Math.Round(x.worth / 1e6)} million{(x.b.Footfalled == false ? " with first footfall" : "")}."));
-            string text = $"{(settings.Prefix ?? "").Trim()} Before you jump: {best.Count} valuable {(best.Count == 1 ? "signal" : "signals")} not scanned yet. {list}";
+            var best = rows.OrderByDescending(x => x.known).ThenByDescending(x => x.worth).ThenBy(x => x.b.Distance ?? double.MaxValue).ToList();
+            string list = string.Join(" ", best.Take(4).Select(x => x.known
+                ? $"{x.b.Short}, {x.genus}, up to {Math.Round(x.worth / 1e6)} million{(x.b.Footfalled == false ? " with first footfall" : "")}."
+                : $"{x.b.Short}, {x.genus}, value not known yet."));
+            string text = $"{(settings.Prefix ?? "").Trim()} Before you jump: {best.Count} {(best.Count == 1 ? "signal" : "signals")} worth a look, not scanned yet. {list}";
             await Run("Reminder: valuable signals left", text, false, null, "reminder", 8, null);
         }
 

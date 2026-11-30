@@ -74,7 +74,19 @@ HISTORY_DIR = os.path.join(LOGS, "history")              # «Keep on disk» (off
 PAGE_CFG = os.path.join(ROOT, "config", "page.json")     # the page's own choices, with «Keep on disk: all»
 PAGE_KEYS = ("wh", "mo", "in", "pa", "va", "al", "ca", "o")
 CLIPS = collections.OrderedDict()   # the audio of her last 40 lines, for the ▶ on her page; memory only, never a file
-LLAMA = os.path.join(ROOT, "runtime", "llama", "llama-server.exe")
+LLAMA = os.path.join(ROOT, "runtime", "llama", "llama-server.exe")   # an earlier install's shared folder, still read
+LLAMA_BUILDS = ("cuda", "vulkan", "cpu")   # each llama.cpp build in its own folder, so a switch never overwrites another
+
+
+def llama_exe(cfg=None):
+    """her brain's llama-server: the build config\\install.json names (cuda, vulkan or cpu) in runtime\\llama-<build>, else the
+    first build found, else an earlier install's runtime\\llama (selftested)"""
+    b = str((cfg or {}).get("brain_build") or "")
+    for p in ([os.path.join(ROOT, "runtime", "llama-" + b, "llama-server.exe")] if b in LLAMA_BUILDS else []) + \
+             [os.path.join(ROOT, "runtime", "llama-" + x, "llama-server.exe") for x in LLAMA_BUILDS] + [LLAMA]:
+        if os.path.exists(p):
+            return p
+    return LLAMA
 GGUF = os.path.join(MODELS, "brain", "Dolphin3.0-Llama3.2-3B-Q4_K_M.gguf")
 PIDF = os.path.join(ROOT, "runtime", "brain.pid")
 BRAIN_PORT = [8081]                     # her local brain's port, from the brain url in config (8081 unless it says otherwise)
@@ -398,7 +410,13 @@ def selftest():
     ok &= len(cg) > 0 and len(cg) != len(cb) and float(abs(cg).max()) <= 0.19 and len(cb) > 0 and len(cb) != len(ch) and float(abs(cb).max()) <= 0.25
     ok &= voice_device_now(None) == {} and check_config({"cpu_sound": "glitch"}, set())[0] == {"cpu_sound": "glitch"} and check_config({"cpu_sound": "x"}, set())[1] == ["cpu_sound"]
     vc = voice_device_now(type("C", (), {"eng": type("E", (), {"cbox": None, "cpu_install": True})()})())
-    ok &= vc["mode"] == "cpu" and vc["cpu_only"] is True and vc["reason"] == "this is a CPU install"
+    ok &= vc["mode"] == "cpu" and vc["cpu_only"] is True and vc["reason"] == "this is a CPU install" and vc["by_design"] is True and vc["acted"] is False
+    vf = voice_device_now(type("C", (), {"eng": type("E", (), {"cbox": None, "cpu_install": False})()})())
+    ok &= vf["by_design"] is False   # a card PC whose acted voice did not load: orange, not teal
+    vd = voice_device_now(type("C", (), {"eng": type("E", (), {"cbox": object(), "cpu_only": True, "mode": "cpu", "vstate": {"reason": "by design"}})()})())
+    ok &= vd["acted"] is True and vd["by_design"] is True and vd["cpu_only"] is True and vd["mode"] == "cpu"
+    ok &= llama_exe({"brain_build": "nope"}).endswith("llama-server.exe") and LLAMA_BUILDS == ("cuda", "vulkan", "cpu") and 'id="amdnote"' in PAGE
+    ok &= "function whereStrip" in PAGE and 'id="where"' in PAGE and "#0f766e" in PAGE and "The banner stays orange" not in PAGE
     ok &= 'id="vbanner"' in PAGE and 'id="c_cpu_sound"' in PAGE and 'data-a="voice_cpu"' in PAGE and "vbanner(j.voice_device)" in PAGE
     import tempfile, shutil   # a hung card piece is made again on the processor, with fakes (no card, no audio)
     keep_cache, CACHE = CACHE_DIR, tempfile.mkdtemp(prefix="kit-watchdog-")
@@ -871,17 +889,18 @@ def voice_device_now(computer=None):
         why = ("this is a CPU install" if getattr(eng, "cpu_install", False)
                else "this PC has no NVIDIA graphics card her acted voice can use" if g.get("error") or not g.get("vram_total_mb")
                else "her acted voice did not load on the graphics card")
-        return {"mode": "cpu", "cpu_only": True, "reason": why, "free_mb": g.get("vram_free_mb"), "total_mb": g.get("vram_total_mb"), "full_for": 0}
+        return {"mode": "cpu", "cpu_only": True, "acted": False, "by_design": bool(getattr(eng, "cpu_install", False)), "reason": why,
+                "free_mb": g.get("vram_free_mb"), "total_mb": g.get("vram_total_mb"), "full_for": 0}
     v = eng.vstate
     full_for = round(time.time() - v["full_since"], 1) if v.get("full_since") is not None else 0
     return {"mode": eng.mode, "reason": v.get("reason", ""), "switched_at": v.get("switched_at"), "free_mb": v.get("free_mb"),
             "total_mb": v.get("total_mb"), "full_for": full_for, "cpu_voice": STATS.get("cpu_voice", "asleep"), "cpu_load_s": STATS.get("cpu_load_s"),
-            "manual": bool(v.get("manual"))}
+            "manual": bool(v.get("manual")), "acted": True, "cpu_only": bool(getattr(eng, "cpu_only", False)), "by_design": bool(getattr(eng, "cpu_only", False))}
 
 
 def diag_extra(computer):
     n, mb = cache_size()
-    return {"now": now_line(computer), "brain_place": "card" if computer.cfg.get("brain_gpu") else "processor",
+    return {"now": now_line(computer), "brain_place": (("amd-vulkan" if computer.cfg.get("brain_build") == "vulkan" else "card") if computer.cfg.get("brain_gpu") else "processor"),
             "brain_mode": computer.cfg["brain"].get("mode"), "cache_files": n, "cache_mb": mb, "cache_cap_mb": CACHE_CAP_MB,
             "quiet_now": computer.quiet_now(), "answered_at": now_iso(), "voice_device": voice_device_now(computer)}
 
@@ -976,7 +995,7 @@ def page_line(body, computer):
 
 # ---------- the brain's sleep (local brain only): it wakes on the first chat and stops after brain_idle_s ----------
 def brain_local(cfg):
-    return cfg["brain"].get("mode") == "local" and os.path.exists(LLAMA) and os.path.exists(GGUF)
+    return cfg["brain"].get("mode") == "local" and os.path.exists(llama_exe(cfg)) and os.path.exists(GGUF)
 
 
 def brain_port(cfg):
@@ -1003,7 +1022,7 @@ def brain_start(cfg):
         return p
     os.makedirs(LOGS, exist_ok=True)
     log = open(os.path.join(LOGS, "brain.log"), "a", encoding="utf-8")
-    p = subprocess.Popen([LLAMA, "-m", GGUF, "--host", "127.0.0.1", "--port", str(BRAIN_PORT[0]), "-c", "4096", "-ngl", str(brain_layers(cfg))],
+    p = subprocess.Popen([llama_exe(cfg), "-m", GGUF, "--host", "127.0.0.1", "--port", str(BRAIN_PORT[0]), "-c", "4096", "-ngl", str(brain_layers(cfg))],
                          stdout=log, stderr=log, creationflags=0x08000000)
     BRAIN["proc"] = p
     try:
@@ -1093,7 +1112,7 @@ def control(action, computer):
                 pass
         return {"done": f"cleared {n} saved line{'s' if n != 1 else ''} from the cache"}
     if action in ("voice_cpu", "voice_gpu"):   # her page's buttons: her voice to the processor and back, by hand
-        if eng.cbox is None:
+        if eng.cbox is None or getattr(eng, "cpu_only", False):
             return {"done": "her voice is on the processor already: this PC has no graphics-card voice to move"}
         if action == "voice_cpu":
             eng.vstate["manual"] = True
@@ -1118,20 +1137,25 @@ def control(action, computer):
 
 # ---------- engines ----------
 class Engines:
-    def __init__(self, cpu=False):
+    def __init__(self, cpu=False, cpu_full=False):
         self.voices, self.info, self.kokoro, self.cbox, self.conds = {}, {}, None, None, {}
         self.lock = threading.Lock()
-        self.cpu_install, self.cbox_refs = cpu, {}   # a CPU install has no acted voice; the refs: her processor copy prepares the same voices
-        if not cpu:
+        self.cpu_install, self.cbox_refs = cpu and not cpu_full, {}   # a plain CPU install has no acted voice; the refs: her processor copy prepares the same voices
+        self.cpu_only = False   # her acted voice on the processor by design (cpu-full: a PC without an NVIDIA card)
+        if not cpu or cpu_full:
             try:
                 import numpy as np
                 import torch
-                if not torch.cuda.is_available():
+                cuda = torch.cuda.is_available()
+                if not cuda and not cpu_full:
                     raise RuntimeError("no CUDA GPU")
                 from chatterbox.tts_turbo import ChatterboxTurboTTS
                 t0 = time.perf_counter()
-                r0 = gpu_now()
-                start_dev = "cuda" if (r0.get("vram_free_mb") or 0) >= 3500 else "cpu"   # a full card at start: she starts on the processor
+                if cpu_full or not cuda:   # her full acted voice on the processor, by design: no card to read
+                    start_dev = "cpu"
+                else:
+                    r0 = gpu_now()
+                    start_dev = "cuda" if (r0.get("vram_free_mb") or 0) >= 3500 else "cpu"   # a full card at start: she starts on the processor
                 self.cbox = ChatterboxTurboTTS.from_local(CMODEL, device=start_dev)
                 _norm = self.cbox.norm_loudness   # numpy 2 returns float64 here; back to float32, loudness kept
                 self.cbox.norm_loudness = lambda wav, sr, target_lufs=-27: np.asarray(_norm(wav, sr, target_lufs), dtype=np.float32)
@@ -1142,7 +1166,10 @@ class Engines:
                     self.cbox_refs[vid] = ref
                     self.voices["c:" + vid] = ("cbox", vid)
                 self.info["chatterbox_load_s"] = round(time.perf_counter() - t0, 1)
-                if start_dev == "cpu":   # held in RAM like a resting voice; she wakes onto the card once it has room
+                if cpu_full or not cuda:
+                    self.cpu_only = True
+                    STATS.update(voice_state="on the processor, by design")
+                elif start_dev == "cpu":   # held in RAM like a resting voice; she wakes onto the card once it has room
                     self.parked, self.start_on_cpu = True, True
                     STATS.update(voice_state="parked", parked_at=now_iso())
             except Exception as e:
@@ -1163,6 +1190,10 @@ class Engines:
         if getattr(self, "start_on_cpu", False):
             self.mode = "cpu"
             self.vstate.update(mode="cpu", switched_at=now_iso(), reason="the graphics card was full when she started")
+        if self.cpu_only:   # the loaded voice IS her processor voice: no second copy, never a switch to a card
+            self.mode, self.cpu_cbox, self.cpu_conds, self.cpu_used_at = "cpu", self.cbox, dict(self.conds), time.time()
+            self.vstate.update(mode="cpu", switched_at=now_iso(), reason="this PC runs her acted voice on the processor, by design")
+            STATS["cpu_voice"] = "awake"
         for v in ("c:nicole", "k:af_nicole"):
             if v in self.voices and not (v.startswith("c:") and self.mode == "cpu"):   # on the processor at start: that copy loads with her first line
                 self.synth(v, "Ready.")   # the first line is slow; pay for it here
@@ -1842,6 +1873,7 @@ class Computer:
     def config_view(self):
         v = {k: self.cfg.get(k) for k in CONFIG_KEYS if k != "brain_gpu_layers"}
         v["brain_gpu_layers"] = brain_layers(self.cfg)
+        v["brain_build"] = self.cfg.get("brain_build")   # cuda, vulkan or cpu: what Settings says about where her brain can go
         v["voice"] = self.voice   # the voice she really speaks with (c:nicole falls back to k:af_nicole on a PC without the acted voice)
         return v
 
@@ -1897,6 +1929,8 @@ class Computer:
                 return {"queued": 0, "why": "quiet hours"}
             whisper = True
         v = self.eng.pick(voice, self.voice) if voice else self.voice
+        if (style.get("alarm") or priority == "high") and getattr(self.eng, "cpu_only", False) and v.startswith("c:"):
+            v = self.eng.pick(self.cfg.get("fallback_voice"), "k:af_nicole")   # an urgent line never waits on the slow processor voice
         opts = style_opts(style)
         opts["kind"] = "notice"
         opts.update({k: style[k] for k in ("cap", "source") if k in style})   # a chat's request keeps its own cap
@@ -1934,7 +1968,7 @@ class Computer:
                 else:
                     STATS["brain_state"] = {"github": "online (GitHub Models)", "local": "not installed"}.get(self.cfg["brain"].get("mode"), "off")
                 idle_park = float(self.cfg.get("idle_park_s") or 0)
-                if (idle_park and self.eng.cbox is not None and not getattr(self.eng, "parked", False) and not q and not self.box.busy
+                if (idle_park and self.eng.cbox is not None and not getattr(self.eng, "cpu_only", False) and not getattr(self.eng, "parked", False) and not q and not self.box.busy
                         and time.time() - getattr(self.eng, "last_acted", time.time()) > idle_park):
                     threading.Thread(target=self.eng.park, daemon=True).start()   # quiet for idle_park_s: her acted voice rests in RAM
                 if first and self.cfg.get("greet_on_start") and st["verdict"] in ("slow", "stuck", "plain") and not self.quiet_now():
@@ -1950,7 +1984,7 @@ class Computer:
         processor, 5 s when quiet); voice_device decides and the engines switch; the processor copy sleeps after 10 minutes
         unused while she is on the card"""
         eng = self.box.eng
-        if eng.cbox is None:
+        if eng.cbox is None or getattr(eng, "cpu_only", False):   # nothing to watch: no card voice
             return
         while True:
             pace = 5.0
@@ -2110,7 +2144,7 @@ h3{margin:0 0 6px;font-weight:500;font-size:15px}.small{font-size:12px;color:#9c
 .kv{display:grid;grid-template-columns:auto minmax(0,1fr);gap:3px 10px;font-size:13px;margin-top:4px}.kv b{font-weight:500;color:#c2c0b6}
 label.f{display:flex;flex-direction:column;gap:3px;flex:1;min-width:130px;font-size:12px;color:#9c9a92}label.f select{min-width:0;width:100%}
 table{width:100%;border-collapse:collapse;font-size:12px}td{padding:3px 4px;border-top:1px solid #2e2d29;vertical-align:top;overflow-wrap:anywhere}
-#acts{max-height:300px;overflow:auto}#acts td:nth-child(-n+3){white-space:nowrap}#log:empty{min-height:48px}.vb{max-width:2600px;margin:0 auto 12px;padding:14px 18px;border-radius:10px;font-size:clamp(16px,calc(10px + .5vw),22px);font-weight:600;color:#fff}</style></head><body><div id="vbanner" class="vb" style="display:none"></div><div id="cpunote" class="card small" style="display:none;max-width:2600px;margin:0 auto 12px"></div><div class="wrap"><div>
+#acts{max-height:300px;overflow:auto}#acts td:nth-child(-n+3){white-space:nowrap}#log:empty{min-height:48px}.vb{max-width:2600px;margin:0 auto 12px;padding:14px 18px;border-radius:10px;font-size:clamp(16px,calc(10px + .5vw),22px);font-weight:600;color:#fff}</style></head><body><div id="vbanner" class="vb" style="display:none"></div><div id="cpunote" class="card small" style="display:none;max-width:2600px;margin:0 auto 12px"></div><div id="where" class="vb" style="display:none;background:transparent;border:1px solid #555;padding:10px 14px"><div id="wchips" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center"></div><div class="small" style="margin-top:6px">purple: the graphics card \u00b7 teal: the processor, by design or by your choice \u00b7 orange: the processor because the card is full</div></div><div class="wrap"><div>
 <div class="card"><h3>How Nicole is doing</h3><div id="conn" class="small">connecting...</div>
 <div id="diag" style="margin:6px 0 4px">checking how Nicole is doing...</div><div id="now" style="margin:4px 0 8px"></div>
 <div class="small">Graphics card memory: <span id="gpuT"></span></div><div class="meter"><i id="gpuM"></i></div>
@@ -2142,6 +2176,7 @@ table{width:100%;border-collapse:collapse;font-size:12px}td{padding:3px 4px;bord
 <div class="row"><label class="f">Her CPU sound (before a line in her processor voice)<select id="c_cpu_sound"></select></label><button id="b_cpusnd">Test it</button></div>
 <div class="row"><label class="f">Repeat guard: the same notice not again within<select id="c_cooldown_s"></select></label></div>
 <div class="row"><label class="f">Her voice rests after<select id="c_idle_park_s"></select></label><label class="f">Her brain sleeps after<select id="c_brain_idle_s"></select></label></div>
+<div class="small" id="amdnote" style="display:none;border:1px solid #9f1239;border-radius:8px;padding:8px;margin-top:8px">Her brain on an AMD card: this install found an AMD card and uses llama.cpp\u2019s Vulkan build for her brain. This setting is meant for AMD cards only. It could be tested only on an NVIDIA RTX card (Vulkan runs there too), never on an AMD card, so if her brain is slow or stops, set it back to the processor. On a PC with a built-in graphics chip as well, logs\\brain.log says which device Vulkan used.</div>
 <div class="row"><label class="f">Her brain lives on<select id="c_brain_gpu_layers"></select></label><button id="b_brainrs">Restart her brain now</button></div>
 <div class="row"><label class="f">Her replies (a longer one takes longer to make)<select id="c_reply_tokens"></select></label></div>
 <div class="row"><label class="f">Who-said-it frame (before a chat\u2019s request)<select id="c_frame"></select></label></div>
@@ -2193,16 +2228,27 @@ function dot(color,text){const c=$('conn');c.textContent='';const s=document.cre
 function vbanner(v){const b=$('vbanner'),n=$('cpunote');if(!b)return;if(!v||!v.mode){b.style.display='none';return}b.style.display='';
  for(const e of document.querySelectorAll('.gpuonly'))e.style.display=v.cpu_only?'none':'';
  const mb=(v.free_mb!=null&&v.total_mb)?' ('+v.free_mb+' of '+v.total_mb+' MB free)':'';
- if(v.cpu_only){b.style.background='#b85e0d';b.textContent='CPU voice: '+v.reason+', so she speaks with her processor voice. Nothing is wrong.';
+ if(v.cpu_only){b.style.background=v.by_design?'#0f766e':'#b85e0d';b.textContent=v.acted?'Processor voice: this PC runs her acted voice on the processor, by design. Slower than a graphics card, and her real voice.':(v.by_design?'Processor voice: '+v.reason+', so she speaks with her plain voice on the processor. Nothing is wrong.':'CPU voice: '+v.reason+', so she speaks with her plain voice on the processor.');
   let seen=false;try{seen=localStorage.getItem('nicole.cpunote')==='1'}catch(e){}
-  if(n&&!seen&&n.style.display==='none'){n.style.display='';n.textContent='';n.appendChild(document.createTextNode('First run on this PC: her acted voice (Chatterbox) needs an NVIDIA graphics card with about 3.5 GB free, so here she speaks with Kokoro\u2019s Nicole on the processor. The banner stays orange, and that is expected. '));
+  if(n&&v.by_design&&!seen&&n.style.display==='none'){n.style.display='';n.textContent='';n.appendChild(document.createTextNode(v.acted?'First run on this PC: her acted voice runs on the processor here, by design. It is slower than on a graphics card, and it is her real voice. The banner stays teal, and that is expected. ':'First run on this PC: her acted voice (Chatterbox) needs an NVIDIA graphics card with about 3.5 GB free, or a processor install of it, so here she speaks with Kokoro\u2019s Nicole on the processor. The banner stays teal, and that is expected. '));
    const x=document.createElement('button');x.textContent='Got it';x.onclick=()=>{try{localStorage.setItem('nicole.cpunote','1')}catch(e){}n.style.display='none'};n.appendChild(x)}
   return}
  if(n)n.style.display='none';
- if(v.mode==='cpu'){b.style.background='#b85e0d';b.textContent=v.manual?'CPU voice: you moved her to the processor'+mb+'. She stays there, slower, with her CPU sound first, until you press Back to the graphics card.':'CPU voice: the graphics card is full'+mb+'. She speaks on the processor, slower, with her CPU sound first.'+(v.reason?' Why: '+v.reason+'.':'')}
+ if(v.mode==='cpu'){b.style.background=v.manual?'#0f766e':'#b85e0d';b.textContent=v.manual?'CPU voice: you moved her to the processor'+mb+'. She stays there, slower, with her CPU sound first, until you press Back to the graphics card.':'CPU voice: the graphics card is full'+mb+'. She speaks on the processor, slower, with her CPU sound first.'+(v.reason?' Why: '+v.reason+'.':'')}
  else if(v.full_for>0){b.style.background='#b85e0d';b.textContent='Switching: the graphics card is full'+mb+' while she speaks, '+v.full_for+' s of 3.'}
  else{b.style.background='#5a2a9c';b.textContent='GPU voice: she speaks on the graphics card'+mb+'.'+(v.cpu_voice==='awake'?' Her processor voice is still awake, and sleeps after 10 minutes unused.':'')}}
-async function diag(){try{const j=await (await fetch('/diag')).json();downSince=null;vbanner(j.voice_device);
+function chip(color,text,act,label){const c=document.createElement('span');c.style.cssText='display:inline-flex;gap:8px;align-items:center;padding:6px 12px;border-radius:16px;color:#fff;font-weight:600;background:'+color;c.textContent=text;
+ if(act){const b=document.createElement('button');b.textContent=label;b.style.cssText='font-size:12px;padding:2px 8px';b.onclick=()=>ctl(act,$('kst'));c.appendChild(b)}return c}
+function whereStrip(j){const w=$('where'),c=$('wchips');if(!w||!c)return;c.textContent='';const v=j.voice_device||{};   // where she runs, at a glance: the words carry it, the colour adds to it
+ if(!v.mode)return;
+ if(!v.acted)c.appendChild(chip(v.by_design?'#0f766e':'#b85e0d','Her voice: plain, on the processor'+(v.by_design?' (this PC, by design)':'')));
+ else if(v.mode==='gpu')c.appendChild(chip('#5a2a9c','Her voice: acted, on the graphics card','voice_cpu','to the processor'));
+ else if(v.by_design)c.appendChild(chip('#0f766e','Her voice: acted, on the processor (this PC, by design)'));
+ else if(v.manual)c.appendChild(chip('#0f766e','Her voice: acted, on the processor (your choice)','voice_gpu','back to the card'));
+ else c.appendChild(chip('#b85e0d','Her voice: acted, on the processor (the card is full)'));
+ const bp=j.brain_place;c.appendChild(bp==='card'?chip('#5a2a9c','Her brain: on the graphics card'):bp==='amd-vulkan'?chip('#9f1239','Her brain: on the AMD card (Vulkan)'):chip('#0f766e','Her brain: on the processor'));
+ w.style.display=''}
+async function diag(){try{const j=await (await fetch('/diag')).json();downSince=null;vbanner(j.voice_device);whereStrip(j);
  dot('#2aff8a','answering, '+hms(j.answered_at)+(j.quiet_now?' · quiet hours now':''));
  const c={ready:'#2aff8a',slow:'#ffb84d',stuck:'#ff4d4d',plain:'#4da6ff'}[j.verdict]||'#c2c0b6';
  const d=$('diag');d.textContent='';const b=document.createElement('b');b.style.color=c;b.textContent='● '+j.verdict+'  ';d.appendChild(b);d.appendChild(document.createTextNode(j.plain||''));
@@ -2268,7 +2314,8 @@ async function loadCfg(){try{const r=await fetch('/config');if(!r.ok){$('cst').t
  fill('c_cooldown_s',[[0,'off'],[30,'30 s'],[120,'2 min'],[300,'5 min'],[600,'10 min']],C.cooldown_s==null?120:C.cooldown_s);
  fill('c_idle_park_s',secs([60,300,1800,0]),C.idle_park_s==null?1800:C.idle_park_s);
  fill('c_brain_idle_s',secs([60,300,1800,0]),C.brain_idle_s==null?1800:C.brain_idle_s);
- fill('c_brain_gpu_layers',[[0,'the processor (slower, no card)'],[99,'the graphics card (faster, ~2.5 GB)']],C.brain_gpu_layers==null?0:C.brain_gpu_layers);
+ fill('c_brain_gpu_layers',[[0,'the processor (slower, no card)'],[99,C.brain_build==='vulkan'?'the AMD card, through Vulkan (meant for AMD cards only; see the note below)':'the graphics card (faster, ~2.5 GB)']],C.brain_gpu_layers==null?0:C.brain_gpu_layers);
+ $('amdnote').style.display=C.brain_build==='vulkan'?'':'none';
  fill('c_reply_tokens',[[100,'short'],[150,'medium'],[300,'long']],C.reply_tokens==null?150:C.reply_tokens);
  fill('c_guest_level',[['off','off: never a guest'],['asked','asked: only when a line names one'],['sometimes','sometimes: about one play in five'],['often','often: about one play in two']],C.guest_level||'asked');
  fill('c_guest_volume',[[50,'50%'],[70,'70%'],[85,'85%'],[100,'100%, as loud as her']],C.guest_volume==null?100:C.guest_volume);
@@ -2577,7 +2624,8 @@ def main(argv=None):
         ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x00008000)
     except Exception:
         pass
-    eng = Engines(cpu=a.cpu or cfg.get("mode") == "cpu")
+    mode = cfg.get("mode")
+    eng = Engines(cpu=a.cpu or mode in ("cpu", "cpu-full"), cpu_full=(mode == "cpu-full" and not a.cpu))   # cpu-full: her acted voice on the processor
     print("engines", json.dumps(eng.info), flush=True)
     if eng.cbox is None:
         STATS["voice_state"] = "plain voice only"

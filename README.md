@@ -31,9 +31,13 @@ Everything runs on your own PC.
 - Windows 10 or 11, 64-bit, and an internet connection for the install.
 - **For Nicole's full voice:** an NVIDIA graphics card, RTX 20-series or newer, with 6 GB or more.
   Her voice is acted by Chatterbox Turbo, so it laughs, sighs and whispers on cue.
-- **Without that card**, the installer picks Kokoro's Nicole, which runs on the CPU.
-  It's the same voice family, clear but without the acting.
-- **Free disk space:** about 17 GB during a GPU install (about 11 GB stays), or about 5 GB for the CPU version.
+- **Without that card** (an AMD card, or no graphics card), the installer asks which voice to start with:
+  - **acted:** her full acted voice on the processor: slower (several seconds a sentence), about 3 GB more to download, and about 3 GB of memory; 12 GB or more is best;
+  - **plain:** Kokoro's Nicole on the processor: the same voice family, small and quick, without the acting.
+  Unattended installs take `-Voice acted` or `-Voice plain`, and plain when neither is given.
+- **An AMD card** with 4 GB or more can carry her brain (not her voice yet), through llama.cpp's Vulkan build. The installer finds the card and says so.
+  This is meant for AMD cards only, and it has been tested only on an NVIDIA RTX card (Vulkan runs there too), never on an AMD card. Settings can put her brain back on the processor at any time.
+- **Free disk space:** about 17 GB during a GPU install (about 11 GB stays), about 9 GB for her acted voice on the processor, or about 5 GB for the plain CPU version.
 - [Elite Observatory](https://github.com/Xjph/ObservatoryCore) Core 1.5 or newer, if you want the in-game notices spoken.
   It is optional.
 

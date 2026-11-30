@@ -2,7 +2,8 @@
  "_help": "Every file the installer fetches: its place in this folder, what needs it (voices: always; gpu: the Chatterbox voices; brain: the local chat brain; brain-gpu or brain-cpu: the llama.cpp build), its size and sha256. The installer tries this repo's release first (models-v1), then the maker's own address; a file whose sha256 does not match is refused.",
  "release": "https://github.com/STREALOK/ZW-Ships_Computer/releases/download/models-v1/",
  "python": "3.12",
- "torch": {
+ "torch_cpu": {"index": "https://download.pytorch.org/whl/cpu", "packages": ["torch==2.11.0+cpu", "torchaudio==2.11.0+cpu"]},
+  "torch": {
   "index": "https://download.pytorch.org/whl/cu128",
   "packages": [
    "torch==2.11.0+cu128",
@@ -129,7 +130,7 @@
    "name": "llama-b12600-bin-win-cuda-12.4-x64.zip",
    "to": "runtime/downloads/llama-b12600-bin-win-cuda-12.4-x64.zip",
    "for": "brain-gpu",
-   "unzip": "runtime/llama",
+   "unzip": "runtime/llama-cuda",
    "bytes": 357942901,
    "sha256": "6a8e0d292d387195087b3810f3675cf612fb86542378adccbafec808dd3511a7",
    "upstream": "https://github.com/ggml-org/llama.cpp/releases/download/b12600/llama-b12600-bin-win-cuda-12.4-x64.zip",
@@ -139,7 +140,7 @@
    "name": "cudart-llama-bin-win-cuda-12.4-x64.zip",
    "to": "runtime/downloads/cudart-llama-bin-win-cuda-12.4-x64.zip",
    "for": "brain-gpu",
-   "unzip": "runtime/llama",
+   "unzip": "runtime/llama-cuda",
    "bytes": 391443627,
    "sha256": "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6",
    "upstream": "https://github.com/ggml-org/llama.cpp/releases/download/b12600/cudart-llama-bin-win-cuda-12.4-x64.zip",
@@ -149,10 +150,20 @@
    "name": "llama-b12600-bin-win-cpu-x64.zip",
    "to": "runtime/downloads/llama-b12600-bin-win-cpu-x64.zip",
    "for": "brain-cpu",
-   "unzip": "runtime/llama",
+   "unzip": "runtime/llama-cpu",
    "bytes": 25012254,
    "sha256": "a31a14f1630408422228d02ff2a3fc41c06a6b3b3849d8d2782c37f0f6e30951",
    "upstream": "https://github.com/ggml-org/llama.cpp/releases/download/b12600/llama-b12600-bin-win-cpu-x64.zip",
+   "mirror": false
+  },
+  {
+   "name": "llama-b12600-bin-win-vulkan-x64.zip",
+   "to": "runtime/downloads/llama-b12600-bin-win-vulkan-x64.zip",
+   "for": "brain-vulkan",
+   "unzip": "runtime/llama-vulkan",
+   "bytes": 38857771,
+   "sha256": "cca8bf28bf4193d0b7d674e8498bec8c8b82fb8fbd09a97759b79f542d984906",
+   "upstream": "https://github.com/ggml-org/llama.cpp/releases/download/b12600/llama-b12600-bin-win-vulkan-x64.zip",
    "mirror": false
   }
  ]

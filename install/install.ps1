@@ -5,7 +5,10 @@ this one run. Everything lands inside this folder (runtime\ and models\), except
   - %LOCALAPPDATA%\ZW-ShipsComputer\home.txt, which tells the plugin where this folder is.
 Every download is checked against the sha256 in install\manifest.json; a file that does not match is refused.
 Options (after INSTALL.bat, e.g.  INSTALL.bat -Brain github):
-  -Mode auto|gpu|cpu        auto: Chatterbox voices on an NVIDIA GPU (compute 7.0 or newer, 5.5 GB or more), else Kokoro on the CPU
+  -Mode auto|gpu|cpu|cpu-full  auto: Chatterbox voices on an NVIDIA GPU (compute 7.0 or newer, 5.5 GB or more), else the processor:
+                            cpu is Kokoro's Nicole (small, quick); cpu-full is her acted Chatterbox voice on the processor (slower)
+  -Voice acted|plain        on a PC without that card: acted (cpu-full) or plain (cpu); asked when left out and the run is
+                            interactive, the earlier choice kept on a re-run, plain when nobody can be asked
   -Brain local|github|none  the chat brain: on this PC (default), on GitHub Models (your token), or no chat
   -ModelSource <folder>     take the model files from a folder instead of downloading them
   -NoPlugin                 leave Elite Observatory alone
@@ -18,7 +21,9 @@ Options (after INSTALL.bat, e.g.  INSTALL.bat -Brain github):
 Made by Rook and Claudia, 2026. MIT licence.
 #>
 param(
-  [ValidateSet('auto', 'gpu', 'cpu')][string]$Mode = 'auto',
+  [ValidateSet('auto', 'gpu', 'cpu', 'cpu-full')][string]$Mode = 'auto',
+  [ValidateSet('', 'acted', 'plain')][string]$Voice = '',
+  [string]$AmdReading = '',   # for testing only: a stand-in AMD card reading, «name|bytes»
   [ValidateSet('local', 'github', 'none')][string]$Brain = 'local',
   [ValidateSet('ask', 'yes', 'no')][string]$VoicePlay = 'ask',
   [ValidateSet('ask', 'yes', 'no')][string]$SeedStash = 'ask',
@@ -64,16 +69,60 @@ if ($Mode -eq 'auto') {
     }
   } catch { Say 'No NVIDIA GPU found; using the CPU voices.' }
 } elseif ($Mode -eq 'gpu') { $BrainGpu = $true }
-Say "Voices: $Mode (gpu = Chatterbox acting Nicole; cpu = Kokoro's Nicole). Brain: $Brain$(if ($Brain -eq 'local') { if ($BrainGpu) { ' on the GPU' } else { ' on the CPU' } })"
+# 1a. no NVIDIA card for her brain: an AMD card can carry it, through llama.cpp's Vulkan build
+$BrainBuild = 'cpu'
+if ($BrainGpu) { $BrainBuild = 'cuda' }
+if (-not $BrainGpu -and $Brain -eq 'local') {
+  $amd = $null
+  if ($AmdReading) { $p = $AmdReading.Split('|'); $amd = @{ name = $p[0]; bytes = [double]$p[1] } }
+  else {   # the card's name and memory from the display driver's registry keys: AdapterRAM stops at 4 GB
+    try {
+      Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}' -ErrorAction Stop | Where-Object { $_.PSChildName -match '^\d{4}$' } | ForEach-Object {
+        $k = Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue
+        $v = $null; if ($k) { $v = $k.'HardwareInformation.qwMemorySize' }
+        if ($k -and $v -and ("$($k.ProviderName) $($k.DriverDesc)" -match 'Advanced Micro Devices|AMD|Radeon')) {
+          if ($v -is [byte[]]) { $b = [double][BitConverter]::ToUInt64($v, 0) } else { $b = [double]$v }
+          if (-not $amd -or $b -gt $amd.bytes) { $amd = @{ name = $k.DriverDesc; bytes = $b } }
+        }
+      }
+    } catch {}
+  }
+  if ($amd) {
+    $gb = [math]::Round($amd.bytes / 1GB, 1)
+    if ($amd.bytes -ge 4GB) { Say ("AMD card: {0}, {1} GB. Her brain goes on it through llama.cpp's Vulkan build: meant for AMD cards, and tested by the maker only on an NVIDIA card." -f $amd.name, $gb); $BrainGpu = $true; $BrainBuild = 'vulkan' }
+    else { Say ("AMD graphics: {0}, {1} GB: too little for her brain (most likely a built-in chip); her brain stays on the processor." -f $amd.name, $gb) }
+  }
+}
+# 1b. a PC without that card: her acted voice on the processor, or her plain voice
+$autoCpu = ($Mode -eq 'cpu' -and -not $PSBoundParameters.ContainsKey('Mode'))
+if ($Mode -eq 'cpu' -and ($autoCpu -or $Voice)) {
+  if (-not $Voice) {   # a re-run keeps the earlier choice
+    try { $prev = (Get-Content -LiteralPath (Join-Path $Kit 'config\install.json') -Raw | ConvertFrom-Json).mode } catch { $prev = $null }
+    if ($prev -eq 'cpu-full') { $Voice = 'acted' } elseif ($prev -eq 'cpu') { $Voice = 'plain' }
+  }
+  if (-not $Voice -and [Environment]::UserInteractive -and -not $DryRun) {
+    Say 'No NVIDIA graphics card for her acted voice. Two ways to run her on the processor:'
+    Say '  acted: her full acted voice (Chatterbox) on the processor: about 3 GB more to download, about 3 GB of memory, several seconds a sentence'
+    Say '  plain: Kokoro''s Nicole: small and quick, without the acting (you can reinstall with -Voice acted later)'
+    $a = Read-Host 'Her acted voice on the processor? [y/N]'
+    if ($a -match '^(y|yes)$') { $Voice = 'acted' } else { $Voice = 'plain' }
+  }
+  if ($Voice -eq 'acted') { $Mode = 'cpu-full' }
+}
+if ($Mode -eq 'cpu-full') {
+  $ramGB = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
+  if ($ramGB -lt 12) { Say ("WARNING: this PC has about {0} GB of memory. Her acted voice on the processor needs about 3 GB of it, and her brain more; under 12 GB other programs may slow down. -Voice plain is the lighter choice." -f $ramGB) }
+}
+Say "Voices: $Mode (gpu = Chatterbox acting Nicole on the card; cpu-full = the same on the processor; cpu = Kokoro's Nicole). Brain: $Brain$(if ($Brain -eq 'local') { if ($BrainGpu) { ' on the GPU' } else { ' on the CPU' } })"
 
 # 2. the plan
 $want = @('voices')
-if ($Mode -eq 'gpu') { $want += 'gpu' }
-if ($Brain -eq 'local') { $want += 'brain'; if ($BrainGpu) { $want += 'brain-gpu' } else { $want += 'brain-cpu' } }
+if ($Mode -eq 'gpu' -or $Mode -eq 'cpu-full') { $want += 'gpu' }   # her acted voice's models
+if ($Brain -eq 'local') { $want += 'brain'; if ($BrainBuild -eq 'cuda') { $want += 'brain-gpu' } elseif ($BrainBuild -eq 'vulkan') { $want += 'brain-vulkan' } else { $want += 'brain-cpu' } }
 $files = @($M.files | Where-Object { $want -contains $_.for })
 $dl = ($files | Measure-Object -Property bytes -Sum).Sum + $M.uv.bytes
 $needGB = [math]::Ceiling($dl / 1GB * 1.3 + 1)
-if ($Mode -eq 'gpu') { $needGB += 8 } else { $needGB += 1 }   # Python packages: PyTorch and friends are big
+if ($Mode -eq 'gpu') { $needGB += 8 } elseif ($Mode -eq 'cpu-full') { $needGB += 3 } else { $needGB += 1 }   # Python packages: PyTorch and friends are big
 $free = [math]::Floor((Get-PSDrive -Name (Split-Path -Qualifier $Kit).TrimEnd(':')).Free / 1GB)
 Say ('Downloads: {0} files, {1:N1} GB. Space needed: about {2} GB; free here: {3} GB.' -f ($files.Count + 1), ($dl / 1GB), $needGB, $free)
 if ($free -lt $needGB) { Fail "not enough free space on this drive (needs about $needGB GB)" }
@@ -137,6 +186,13 @@ if ($Mode -eq 'gpu') {
   Say 'the voice packages'
   Uv pip install --python $py -r (Join-Path $PSScriptRoot 'requirements-gpu.txt')
   Uv pip install --python $py $M.chatterbox --no-deps
+} elseif ($Mode -eq 'cpu-full') {
+  Say 'PyTorch for the processor (about 0.3 GB)'
+  Uv pip install --python $py @($M.torch_cpu.packages) --index-url $M.torch_cpu.index
+  Say 'the voice packages'
+  Uv pip install --python $py -r (Join-Path $PSScriptRoot 'requirements-gpu.txt')
+  Uv pip install --python $py $M.chatterbox --no-deps
+  Uv pip install --python $py -r (Join-Path $PSScriptRoot 'requirements-cpu.txt')   # Kokoro too: her quick voice for alarms
 } else {
   Say 'the voice packages (CPU)'
   Uv pip install --python $py -r (Join-Path $PSScriptRoot 'requirements-cpu.txt')
@@ -147,9 +203,9 @@ foreach ($f in $files) {
   $p = Get-Verified $f
   if ($f.unzip) { Expand-Archive -LiteralPath $p -DestinationPath (Join-Path $Kit ($f.unzip -replace '/', '\')) -Force }
 }
-if ($Brain -eq 'local' -and -not (Test-Path -LiteralPath (Join-Path $Rt 'llama\llama-server.exe'))) { Fail 'llama-server.exe is not in the llama.cpp zip' }
+if ($Brain -eq 'local' -and -not (Test-Path -LiteralPath (Join-Path $Rt "llama-$BrainBuild\llama-server.exe"))) { Fail 'llama-server.exe is not in the llama.cpp zip' }
 $brainGpuWord = 'no'; if ($BrainGpu) { $brainGpuWord = 'yes' }
-& $py (Join-Path $Kit 'app\setbrain.py') $Brain --mode $Mode --brain-gpu $brainGpuWord
+& $py (Join-Path $Kit 'app\setbrain.py') $Brain --mode $Mode --brain-gpu $brainGpuWord --brain-build $BrainBuild
 if ($LASTEXITCODE -ne 0) { Fail 'writing config\install.json' }
 & $py (Join-Path $Kit 'app\ships_computer.py') --selftest
 if ($LASTEXITCODE -ne 0) { Fail 'the selftest' }

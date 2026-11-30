@@ -5,6 +5,7 @@
 // the plugin starts the ship's computer with Observatory, and the computer stops itself when Observatory closes.
 // If the ship's computer can't be reached, the line is spoken by Windows' own voice instead (a setting, on by default).
 // Everything stays on 127.0.0.1. Made by Rook and Claudia, 2026. MIT licence.
+// v0.6.2: «Speak notices no callout matches» (vanilla callouts), on by default; off, only callouts that match a rule are spoken.
 // v0.6.1: a callout may carry an "id"; its rank is keyed by that id, by its match words when it has none.
 // v0.6.0: each find carries source, prefix, rank (1-10) and the body's distance, so the speak box can gather a burst, rank it
 //         and read the nearest first; a Pace setting (steady, casual, auto); {body} in callouts; the journal tracked for
@@ -116,6 +117,9 @@ namespace ObservatoryNicole
         [JsonIgnore]
         public Dictionary<string, object> AlarmList { get => Choices.Of(Choices.Alarms); set { } }
         [SettingIgnore] public string AlarmChoice { get; set; } = "warm";
+
+        [SettingDisplayName("Speak notices no callout matches")]
+        public bool SpeakUnmatched { get; set; } = true;
 
         [SettingDisplayName("Keep a notice log (to write callouts from)")]
         public bool NoticeLog { get; set; } = true;
@@ -231,7 +235,7 @@ namespace ObservatoryNicole
         };
         public string Name => "Nicole (ship's computer)";
         public string ShortName => "Nicole";
-        public string Version => "0.6.1";
+        public string Version => "0.6.2";
         public PluginUI PluginUI => ui ??= new PluginUI(PluginUI.UIType.Panel, new StatusPanel());
         public object Settings
         {
@@ -333,7 +337,7 @@ namespace ObservatoryNicole
             sb.AppendLine($"plugin {Version} | Observatory process {Environment.ProcessId} | {Environment.OSVersion}");
             sb.AppendLine($"ship's computer: {NicoleState.BoxText} | {NicoleState.BoxPlain}");
             sb.AppendLine("callouts: " + NicoleState.CalloutsText);
-            sb.AppendLine($"settings: voice {settings.VoiceChoice} ({Choices.VoiceId(settings)}) | whisper {settings.WhisperChoice} {settings.FromChoice}-{settings.UntilChoice} | mood {settings.MoodChoice} {settings.StrengthChoice} | pause {settings.PauseChoice} | variety {settings.VarietyChoice} | casual {settings.Casual} | pace {settings.PaceChoice} | alarm {settings.AlarmChoice} | notice log {settings.NoticeLog} | Windows fallback {settings.WindowsFallback} | address {settings.Endpoint} | kit installed {KitInstalled()}");
+            sb.AppendLine($"settings: voice {settings.VoiceChoice} ({Choices.VoiceId(settings)}) | whisper {settings.WhisperChoice} {settings.FromChoice}-{settings.UntilChoice} | mood {settings.MoodChoice} {settings.StrengthChoice} | pause {settings.PauseChoice} | variety {settings.VarietyChoice} | casual {settings.Casual} | pace {settings.PaceChoice} | unmatched {settings.SpeakUnmatched} | alarm {settings.AlarmChoice} | notice log {settings.NoticeLog} | Windows fallback {settings.WindowsFallback} | address {settings.Endpoint} | kit installed {KitInstalled()}");
             sb.AppendLine("activity (newest first):");
             foreach (var a in NicoleState.Snapshot().Take(20)) sb.AppendLine($"  {a.Time:HH:mm:ss} | {a.What} | {a.Rule} | {a.Stage}");
             sb.AppendLine("(end of plugin part)");
@@ -369,6 +373,11 @@ namespace ObservatoryNicole
                 text = prefix + " " + (string.IsNullOrWhiteSpace(d) ? title : title + ". " + d);
             }
             string what = test ? "Test: " + (detail.StartsWith("Confirmed") ? "a confirmed find" : "a possible find") : title;
+            if (rule == null && !test && !settings.SpeakUnmatched)
+            {
+                NicoleState.Add(what, "no rule").Set("not spoken: no callout matches and «Speak notices no callout matches» is off");
+                return;
+            }
             if (!string.IsNullOrWhiteSpace(text))
                 _ = Run(what, text, settings.Urgent || (rule?.Urgent ?? false), rule, index >= 0 ? "rule " + (index + 1) : "no rule", RankOf(rule), found?.Distance);
         }

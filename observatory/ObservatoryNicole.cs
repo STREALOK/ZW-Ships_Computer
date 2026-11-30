@@ -5,6 +5,10 @@
 // the plugin starts the ship's computer with Observatory, and the computer stops itself when Observatory closes.
 // If the ship's computer can't be reached, the line is spoken by Windows' own voice instead (a setting, on by default).
 // Everything stays on 127.0.0.1. Made by Rook and Claudia, 2026. MIT licence.
+// v0.6.0: each find carries source, prefix, rank (1-10) and the body's distance, so the speak box can gather a burst, rank it
+//         and read the nearest first; a Pace setting (steady, casual, auto); {body} in callouts; the journal tracked for
+//         distance, first footfall, genera and analysed scans; a before-you-jump reminder of valuable signals left unscanned,
+//         on only when bio-values.json sits beside callouts.json.
 // v0.5.2: the speak box's plain verdict on the Nicole tab, and a Copy diagnostic report button.
 // v0.5.1: a test button pressed again within 3 s is ignored (and shown); Windows' voice speaks one line at a time.
 // v0.5.0: dropdowns and short labels in the settings; the Nicole tab (status, callouts, activity, buttons); every send
@@ -99,6 +103,12 @@ namespace ObservatoryNicole
         [SettingDisplayName("Casual pace (chatty, shorter pauses)")]
         public bool Casual { get; set; } = false;
 
+        [SettingDisplayName("Pace")]
+        [SettingBackingValue("PaceChoice")]
+        [JsonIgnore]
+        public Dictionary<string, object> PaceList { get => Choices.Of(Choices.Paces); set { } }
+        [SettingIgnore] public string PaceChoice { get; set; } = Choices.Paces[3];
+
         [SettingNewGroup("Callouts")]
         [SettingDisplayName("Alarm sound")]
         [SettingBackingValue("AlarmChoice")]
@@ -132,6 +142,8 @@ namespace ObservatoryNicole
         public static readonly string[] Strength = { "0 · off", "1 · once", "2 · every sentence", "3 · every sentence, exclaimed" };
         public static readonly string[] Pause = { "0 · none", "1 · short (¼ s)", "2 · medium (½ s)", "3 · long (1 s)" };
         public static readonly string[] Variety = { "1 · calm", "2 · normal", "3 · lively" };
+        // auto: a short line one sentence at a time, a longer one in capped casual pieces (the speak box cuts it)
+        public static readonly string[] Paces = { "0 · from the Casual box", "1 · steady", "2 · casual", "3 · auto (short steady, long casual)" };
         public static readonly string[] Alarms = { "warm", "deep", "pulse", "bells" };
         static readonly Dictionary<string, string> voiceIds = new Dictionary<string, string>
         { ["Nicole (acted)"] = "c:nicole", ["Nicole (plain, CPU)"] = "k:af_nicole" };
@@ -144,6 +156,8 @@ namespace ObservatoryNicole
         public static int StrengthOf(NicoleSettings s) => Math.Clamp(Lead(s.StrengthChoice, 1), 0, 3);
         public static int PauseMs(NicoleSettings s) => new[] { 0, 250, 500, 1000 }[Math.Clamp(Lead(s.PauseChoice, 0), 0, 3)];
         public static double Temperature(NicoleSettings s) => new[] { 0.8, 0.65, 0.8, 0.95 }[Math.Clamp(Lead(s.VarietyChoice, 2), 1, 3)];
+        public static string Pace(NicoleSettings s) => Math.Clamp(Lead(s.PaceChoice, 3), 0, 3) switch
+        { 1 => "steady", 2 => "casual", 3 => "auto", _ => s.Casual ? "casual" : "steady" };
         public static string Alarm(NicoleSettings s) => Alarms.Contains(s.AlarmChoice) ? s.AlarmChoice : "warm";
 
         /// <summary>The voices: asked of the speak box when the settings window opens; the two Nicoles when it can't answer.</summary>
@@ -184,6 +198,7 @@ namespace ObservatoryNicole
         public int? Intensity { get; set; }
         public string Voice { get; set; }
         public int? Pause_ms { get; set; }
+        public int? Rank { get; set; }
     }
 
     public class NicoleNotifier : IObservatoryNotifier, IObservatoryWorker
@@ -214,7 +229,7 @@ namespace ObservatoryNicole
         };
         public string Name => "Nicole (ship's computer)";
         public string ShortName => "Nicole";
-        public string Version => "0.5.2";
+        public string Version => "0.6.0";
         public PluginUI PluginUI => ui ??= new PluginUI(PluginUI.UIType.Panel, new StatusPanel());
         public object Settings
         {
@@ -240,7 +255,7 @@ namespace ObservatoryNicole
             if (settings.AutoStart) StartKit();
         }
 
-        public void JournalEvent<TJournal>(TJournal journal) where TJournal : JournalBase { }
+        public void JournalEvent<TJournal>(TJournal journal) where TJournal : JournalBase => Track(journal?.Json);
 
         public void OnNotificationEvent(NotificationArgs args) => Handle(args?.Title ?? "", args?.Detail ?? "", false);
         public void UpdateNotification(NotificationArgs args) { }
@@ -316,7 +331,7 @@ namespace ObservatoryNicole
             sb.AppendLine($"plugin {Version} | Observatory process {Environment.ProcessId} | {Environment.OSVersion}");
             sb.AppendLine($"ship's computer: {NicoleState.BoxText} | {NicoleState.BoxPlain}");
             sb.AppendLine("callouts: " + NicoleState.CalloutsText);
-            sb.AppendLine($"settings: voice {settings.VoiceChoice} ({Choices.VoiceId(settings)}) | whisper {settings.WhisperChoice} {settings.FromChoice}-{settings.UntilChoice} | mood {settings.MoodChoice} {settings.StrengthChoice} | pause {settings.PauseChoice} | variety {settings.VarietyChoice} | casual {settings.Casual} | alarm {settings.AlarmChoice} | notice log {settings.NoticeLog} | Windows fallback {settings.WindowsFallback} | address {settings.Endpoint} | kit installed {KitInstalled()}");
+            sb.AppendLine($"settings: voice {settings.VoiceChoice} ({Choices.VoiceId(settings)}) | whisper {settings.WhisperChoice} {settings.FromChoice}-{settings.UntilChoice} | mood {settings.MoodChoice} {settings.StrengthChoice} | pause {settings.PauseChoice} | variety {settings.VarietyChoice} | casual {settings.Casual} | pace {settings.PaceChoice} | alarm {settings.AlarmChoice} | notice log {settings.NoticeLog} | Windows fallback {settings.WindowsFallback} | address {settings.Endpoint} | kit installed {KitInstalled()}");
             sb.AppendLine("activity (newest first):");
             foreach (var a in NicoleState.Snapshot().Take(20)) sb.AppendLine($"  {a.Time:HH:mm:ss} | {a.What} | {a.Rule} | {a.Stage}");
             sb.AppendLine("(end of plugin part)");
@@ -342,9 +357,10 @@ namespace ObservatoryNicole
             Callout rule = MatchCallout(title + " " + detail, out int index);
             LogNotice(title, detail, index, rule, test);
             string prefix = (settings.Prefix ?? "").Trim();
+            BodyInfo found = FindBody(title + " " + detail);
             string text;
             if (rule != null && !string.IsNullOrWhiteSpace(rule.Say))
-                text = rule.Say.Replace("{prefix}", prefix).Replace("{title}", title).Replace("{detail}", detail);
+                text = rule.Say.Replace("{prefix}", prefix).Replace("{title}", title).Replace("{detail}", detail).Replace("{body}", found?.Short ?? "");
             else
             {
                 string d = settings.SpeakDetail ? detail : "";
@@ -352,11 +368,11 @@ namespace ObservatoryNicole
             }
             string what = test ? "Test: " + (detail.StartsWith("Confirmed") ? "a confirmed find" : "a possible find") : title;
             if (!string.IsNullOrWhiteSpace(text))
-                _ = Run(what, text, settings.Urgent || (rule?.Urgent ?? false), rule, index >= 0 ? "rule " + (index + 1) : "no rule");
+                _ = Run(what, text, settings.Urgent || (rule?.Urgent ?? false), rule, index >= 0 ? "rule " + (index + 1) : "no rule", RankOf(rule), found?.Distance);
         }
 
         /// <summary>Sends one line and follows it: reachable? queued? spoken? Every stage lands on the Nicole tab.</summary>
-        async Task Run(string what, string text, bool urgent, Callout rule, string ruleLabel)
+        async Task Run(string what, string text, bool urgent, Callout rule, string ruleLabel, int rank = 5, double? distance = null)
         {
             var a = NicoleState.Add(what, ruleLabel);
             try
@@ -392,10 +408,14 @@ namespace ObservatoryNicole
                     ["mood"] = string.IsNullOrWhiteSpace(rule?.Mood) ? Choices.Mood(settings) : rule.Mood,
                     ["intensity"] = rule?.Intensity ?? Choices.StrengthOf(settings),
                     ["pause_ms"] = rule?.Pause_ms ?? Choices.PauseMs(settings),
-                    ["pace"] = settings.Casual ? "casual" : "steady",
+                    ["pace"] = Choices.Pace(settings),
                     ["temperature"] = Choices.Temperature(settings),
                     ["alarm"] = alarm,
+                    ["source"] = "observatory",   // the speak box gathers these for about 1.5 s into one counted burst
+                    ["prefix"] = (settings.Prefix ?? "").Trim(),
+                    ["rank"] = Math.Clamp(rank, 1, 10),
                 };
+                if (distance.HasValue) body["distance_ls"] = distance.Value;   // nearest first inside a burst
                 a.Set("sent");
                 // the content type rides on the content object, never on the request headers
                 var resp = await Net.Http.PostAsync(settings.Endpoint, new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json"));
@@ -480,6 +500,159 @@ namespace ObservatoryNicole
                 WinVoice.Release();
                 Interlocked.Decrement(ref winWaiting);
             }
+        }
+
+        // ---- rank: the Callouts card on Nicole's page (priorities.json) wins, then the rule's own rank, then 5
+        int RankOf(Callout rule)
+        {
+            int r = rule?.Rank ?? 5;
+            try
+            {
+                string key = rule == null ? null : (!string.IsNullOrWhiteSpace(rule.Match) ? rule.Match : string.Join("+", rule.All ?? new List<string>()));
+                string p = Path.Combine(Home, "priorities.json");
+                if (key != null && File.Exists(p))
+                {
+                    using var doc = JsonDocument.Parse(ReadShared(p));
+                    if (doc.RootElement.TryGetProperty("rules", out var rs) && rs.ValueKind == JsonValueKind.Object
+                        && rs.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.Number) r = v.GetInt32();
+                }
+            }
+            catch { }
+            return Math.Clamp(r, 1, 10);
+        }
+
+        // ---- the journal: where things are in this system, for nearest-first bursts and the before-you-jump reminder
+        class BodyInfo
+        {
+            public string Name = "", Short = "";
+            public double? Distance;
+            public bool? Footfalled;
+            public long Id = -1;
+            public List<string> Genera = new List<string>();
+            public HashSet<string> Done = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        }
+        readonly object bioLock = new object();
+        string system = "";
+        readonly Dictionary<string, BodyInfo> bodies = new Dictionary<string, BodyInfo>(StringComparer.OrdinalIgnoreCase);
+
+        static string Str(JsonElement e, string k) =>
+            e.ValueKind == JsonValueKind.Object && e.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : "";
+
+        BodyInfo BodyOf(string name)
+        {
+            if (!bodies.TryGetValue(name, out var b))
+            {
+                b = new BodyInfo { Name = name };
+                bodies[name] = b;
+            }
+            b.Short = !string.IsNullOrEmpty(system) && name.StartsWith(system + " ", StringComparison.OrdinalIgnoreCase) ? name.Substring(system.Length + 1) : name;
+            return b;
+        }
+
+        void Track(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return;
+            bool remind = false;
+            try
+            {
+                using var doc = JsonDocument.Parse(raw);
+                var r = doc.RootElement;
+                lock (bioLock)
+                {
+                    switch (Str(r, "event"))
+                    {
+                        case "FSDJump": case "Location": case "CarrierJump":
+                            string s = Str(r, "StarSystem");
+                            if (!string.IsNullOrEmpty(s) && s != system) { system = s; bodies.Clear(); }
+                            break;
+                        case "Scan":
+                            string bn = Str(r, "BodyName");
+                            if (string.IsNullOrEmpty(bn)) break;
+                            if (string.IsNullOrEmpty(system)) system = Str(r, "StarSystem");
+                            var b = BodyOf(bn);
+                            if (r.TryGetProperty("DistanceFromArrivalLS", out var d) && d.ValueKind == JsonValueKind.Number) b.Distance = d.GetDouble();
+                            if (r.TryGetProperty("WasFootfalled", out var f) && (f.ValueKind == JsonValueKind.True || f.ValueKind == JsonValueKind.False)) b.Footfalled = f.GetBoolean();
+                            if (r.TryGetProperty("BodyID", out var id) && id.ValueKind == JsonValueKind.Number) b.Id = id.GetInt64();
+                            break;
+                        case "SAASignalsFound":
+                            string sn = Str(r, "BodyName");
+                            if (string.IsNullOrEmpty(sn)) break;
+                            var sb = BodyOf(sn);
+                            if (r.TryGetProperty("BodyID", out var id2) && id2.ValueKind == JsonValueKind.Number) sb.Id = id2.GetInt64();
+                            if (r.TryGetProperty("Genuses", out var gs) && gs.ValueKind == JsonValueKind.Array)
+                                foreach (var g in gs.EnumerateArray())
+                                {
+                                    string gn = Str(g, "Genus_Localised");
+                                    if (!string.IsNullOrEmpty(gn) && !sb.Genera.Contains(gn)) sb.Genera.Add(gn);
+                                }
+                            break;
+                        case "ScanOrganic":
+                            if (Str(r, "ScanType") != "Analyse") break;
+                            long bid = r.TryGetProperty("Body", out var bb) && bb.ValueKind == JsonValueKind.Number ? bb.GetInt64() : -1;
+                            var hit = bodies.Values.FirstOrDefault(x => x.Id == bid);
+                            string gl = Str(r, "Genus_Localised");
+                            if (hit != null && !string.IsNullOrEmpty(gl)) hit.Done.Add(gl);
+                            break;
+                        case "StartJump":
+                            remind = Str(r, "JumpType") == "Hyperspace";
+                            break;
+                    }
+                }
+            }
+            catch { }
+            if (remind) _ = RemindUnscanned();
+        }
+
+        // the body a notice speaks of: its full name in the text, else its short name as a whole word; the longest wins
+        BodyInfo FindBody(string haystack)
+        {
+            lock (bioLock)
+                return bodies.Values.Where(b => haystack.IndexOf(b.Name, StringComparison.OrdinalIgnoreCase) >= 0
+                        || (b.Short.Length > 1 && b.Short != b.Name && Regex.IsMatch(haystack, @"(?<![\w])" + Regex.Escape(b.Short) + @"(?![\w])", RegexOptions.IgnoreCase)))
+                    .OrderByDescending(b => b.Name.Length).FirstOrDefault();
+        }
+
+        // before a hyperspace jump: the signals in this system worth going back for, by the values table and his thresholds
+        // (with first footfall still open, worth it from 5 million; without, from 10 million); off until bio-values.json is live
+        async Task RemindUnscanned()
+        {
+            string path = Path.Combine(Home, "bio-values.json");
+            if (!File.Exists(path)) return;
+            var genera = new Dictionary<string, (double max, double maxff)>(StringComparer.OrdinalIgnoreCase);
+            double minFF = 5e6, minPlain = 1e7;
+            try
+            {
+                using var doc = JsonDocument.Parse(ReadShared(path));
+                var root = doc.RootElement;
+                if (root.TryGetProperty("genera", out var gs) && gs.ValueKind == JsonValueKind.Object)
+                    foreach (var g in gs.EnumerateObject())
+                    {
+                        double num(string k) => g.Value.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : 0;
+                        genera[g.Name] = (num("max_value"), Math.Max(num("max_value_first_footfall"), num("max_value")));
+                    }
+                if (root.TryGetProperty("thresholds", out var th) && th.ValueKind == JsonValueKind.Object)
+                {
+                    if (th.TryGetProperty("min_with_first_footfall", out var a1) && a1.ValueKind == JsonValueKind.Number) minFF = a1.GetDouble();
+                    if (th.TryGetProperty("min_without", out var a2) && a2.ValueKind == JsonValueKind.Number) minPlain = a2.GetDouble();
+                }
+            }
+            catch (Exception e) { NicoleState.Add("Reminder", "").Set("could not read bio-values.json: " + Short(e.Message)); return; }
+            var rows = new List<(BodyInfo b, string genus, double worth)>();
+            lock (bioLock)
+                foreach (var b in bodies.Values)
+                    foreach (var g in b.Genera)
+                    {
+                        if (b.Done.Contains(g) || !genera.TryGetValue(g, out var v)) continue;
+                        bool ff = b.Footfalled == false;
+                        double worth = ff ? v.maxff : v.max;
+                        if (worth >= (ff ? minFF : minPlain)) rows.Add((b, g, worth));
+                    }
+            if (rows.Count == 0) return;
+            var best = rows.OrderByDescending(x => x.worth).ThenBy(x => x.b.Distance ?? double.MaxValue).ToList();
+            string list = string.Join(" ", best.Take(4).Select(x =>
+                $"{x.b.Short}, {x.genus}, up to {Math.Round(x.worth / 1e6)} million{(x.b.Footfalled == false ? " with first footfall" : "")}."));
+            string text = $"{(settings.Prefix ?? "").Trim()} Before you jump: {best.Count} valuable {(best.Count == 1 ? "signal" : "signals")} not scanned yet. {list}";
+            await Run("Reminder: valuable signals left", text, false, null, "reminder", 8, null);
         }
 
         bool KitInstalled()

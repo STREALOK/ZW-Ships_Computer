@@ -5,10 +5,13 @@ this one run. Everything lands inside this folder (runtime\ and models\), except
   - %LOCALAPPDATA%\ZW-ShipsComputer\home.txt, which tells the plugin where this folder is.
 Every download is checked against the sha256 in install\manifest.json; a file that does not match is refused.
 Options (after INSTALL.bat, e.g.  INSTALL.bat -Brain github):
-  -Mode auto|gpu|cpu|cpu-full  auto: Chatterbox voices on an NVIDIA GPU (compute 7.0 or newer, 5.5 GB or more), else the processor:
-                            cpu is Kokoro's Nicole (small, quick); cpu-full is her acted Chatterbox voice on the processor (slower)
-  -Voice acted|plain        on a PC without that card: acted (cpu-full) or plain (cpu); asked when left out and the run is
-                            interactive, the earlier choice kept on a re-run, plain when nobody can be asked
+  -Mode auto|gpu|cpu|cpu-full|amd  auto: Chatterbox voices on an NVIDIA GPU (compute 7.0 or newer, 5.5 GB or more), else the processor:
+                            cpu is Kokoro's Nicole (small, quick); cpu-full is her acted Chatterbox voice on the processor (slower);
+                            amd is her acted voice on an AMD Radeon RX 6800 or 6900 series card (RDNA2), EXPERIMENTAL: untested
+                            on a real AMD card, and it falls back to cpu-full when the card does not answer (AMD-TESTING.md)
+  -Voice acted|plain|amd    on a PC without that card: acted (cpu-full), plain (cpu) or amd (offered only when an RDNA2 card
+                            is found); asked when left out and the run is interactive, the earlier choice kept on a re-run,
+                            plain when nobody can be asked
   -Brain local|github|none  the chat brain: on this PC (default), on GitHub Models (your token), or no chat
   -ModelSource <folder>     take the model files from a folder instead of downloading them
   -NoPlugin                 leave Elite Observatory alone
@@ -21,8 +24,9 @@ Options (after INSTALL.bat, e.g.  INSTALL.bat -Brain github):
 Made by Rook and Claudia, 2026. MIT licence.
 #>
 param(
-  [ValidateSet('auto', 'gpu', 'cpu', 'cpu-full')][string]$Mode = 'auto',
-  [ValidateSet('', 'acted', 'plain')][string]$Voice = '',
+  [ValidateSet('auto', 'gpu', 'cpu', 'cpu-full', 'amd')][string]$Mode = 'auto',
+  [ValidateSet('', 'acted', 'plain', 'amd')][string]$Voice = '',
+  [string]$AmdPnp = '',   # for testing only: a stand-in PCI device id, e.g. «PCI\VEN_1002&DEV_73BF&SUBSYS_...&REV_C0»
   [string]$AmdReading = '',   # for testing only: a stand-in AMD card reading, «name|bytes»
   [ValidateSet('local', 'github', 'none')][string]$Brain = 'local',
   [ValidateSet('ask', 'yes', 'no')][string]$VoicePlay = 'ask',
@@ -93,36 +97,54 @@ if (-not $BrainGpu -and $Brain -eq 'local') {
     else { Say ("AMD graphics: {0}, {1} GB: too little for her brain (most likely a built-in chip); her brain stays on the processor." -f $amd.name, $gb) }
   }
 }
-# 1b. a PC without that card: her acted voice on the processor, or her plain voice
+# 1b. an AMD RDNA2 card (Radeon RX 6800 or 6900 series, gfx1030) can try her acted voice through AMD's ROCm PyTorch: experimental
+$Rdna2 = $null
+if ($Mode -eq 'cpu' -or $Mode -eq 'amd') {
+  $cards = @()
+  if ($AmdPnp) { $cards = @(@{ Name = 'a stand-in reading'; PNPDeviceID = $AmdPnp }) }
+  else { try { $cards = @(Get-CimInstance Win32_VideoController -ErrorAction Stop) } catch {} }
+  foreach ($c in $cards) { if ("$($c.PNPDeviceID)" -match 'VEN_1002&DEV_(73AF|73BF)') { $Rdna2 = '{0} ({1})' -f $c.Name, $Matches[0]; break } }
+  if ($Rdna2) { Say "RDNA2 card: $Rdna2. Her acted voice can try it through AMD's ROCm build of PyTorch: experimental, and untested on a real AMD card." }
+}
+# 1c. a PC without that card: her acted voice on the processor, her plain voice, or (with an RDNA2 card) the AMD card
 $autoCpu = ($Mode -eq 'cpu' -and -not $PSBoundParameters.ContainsKey('Mode'))
 if ($Mode -eq 'cpu' -and ($autoCpu -or $Voice)) {
   if (-not $Voice) {   # a re-run keeps the earlier choice
     try { $prev = (Get-Content -LiteralPath (Join-Path $Kit 'config\install.json') -Raw | ConvertFrom-Json).mode } catch { $prev = $null }
-    if ($prev -eq 'cpu-full') { $Voice = 'acted' } elseif ($prev -eq 'cpu') { $Voice = 'plain' }
+    if ($prev -eq 'cpu-full') { $Voice = 'acted' } elseif ($prev -eq 'cpu') { $Voice = 'plain' } elseif ($prev -eq 'amd' -and $Rdna2) { $Voice = 'amd' }
   }
   if (-not $Voice -and [Environment]::UserInteractive -and -not $DryRun) {
     Say 'No NVIDIA graphics card for her acted voice. Two ways to run her on the processor:'
     Say '  acted: her full acted voice (Chatterbox) on the processor: about 3 GB more to download, about 3 GB of memory, several seconds a sentence'
     Say '  plain: Kokoro''s Nicole: small and quick, without the acting (you can reinstall with -Voice acted later)'
-    $a = Read-Host 'Her acted voice on the processor? [y/N]'
-    if ($a -match '^(y|yes)$') { $Voice = 'acted' } else { $Voice = 'plain' }
+    if ($Rdna2) {
+      Say '  amd: her acted voice on the AMD card: EXPERIMENTAL, untested on a real AMD card; about 1 GB more to download, and she falls back to the processor if the card does not answer'
+      $a = Read-Host 'Which: [a]md card, [y] acted on the processor, or [N] plain?'
+      if ($a -match '^(a|amd)$') { $Voice = 'amd' } elseif ($a -match '^(y|yes)$') { $Voice = 'acted' } else { $Voice = 'plain' }
+    } else {
+      $a = Read-Host 'Her acted voice on the processor? [y/N]'
+      if ($a -match '^(y|yes)$') { $Voice = 'acted' } else { $Voice = 'plain' }
+    }
   }
+  if ($Voice -eq 'amd' -and -not $Rdna2) { Say 'No RDNA2 card found (PCI VEN_1002 with DEV_73AF or DEV_73BF), so her acted voice goes on the processor instead.'; $Voice = 'acted' }
+  if ($Voice -eq 'amd') { $Mode = 'amd' }
   if ($Voice -eq 'acted') { $Mode = 'cpu-full' }
 }
+if ($Mode -eq 'amd' -and -not $Rdna2) { Say 'WARNING: no RDNA2 card found (PCI VEN_1002 with DEV_73AF or DEV_73BF); -Mode amd tries it anyway, as asked, and falls back to the processor if PyTorch cannot see a card.' }
 if ($Mode -eq 'cpu-full') {
   $ramGB = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
   if ($ramGB -lt 12) { Say ("WARNING: this PC has about {0} GB of memory. Her acted voice on the processor needs about 3 GB of it, and her brain more; under 12 GB other programs may slow down. -Voice plain is the lighter choice." -f $ramGB) }
 }
-Say "Voices: $Mode (gpu = Chatterbox acting Nicole on the card; cpu-full = the same on the processor; cpu = Kokoro's Nicole). Brain: $Brain$(if ($Brain -eq 'local') { if ($BrainGpu) { ' on the GPU' } else { ' on the CPU' } })"
+Say "Voices: $Mode (gpu = Chatterbox acting Nicole on the card; cpu-full = the same on the processor; amd = the same on an AMD RDNA2 card, experimental; cpu = Kokoro's Nicole). Brain: $Brain$(if ($Brain -eq 'local') { if ($BrainGpu) { ' on the GPU' } else { ' on the CPU' } })"
 
 # 2. the plan
 $want = @('voices')
-if ($Mode -eq 'gpu' -or $Mode -eq 'cpu-full') { $want += 'gpu' }   # her acted voice's models
+if ($Mode -eq 'gpu' -or $Mode -eq 'cpu-full' -or $Mode -eq 'amd') { $want += 'gpu' }   # her acted voice's models
 if ($Brain -eq 'local') { $want += 'brain'; if ($BrainBuild -eq 'cuda') { $want += 'brain-gpu' } elseif ($BrainBuild -eq 'vulkan') { $want += 'brain-vulkan' } else { $want += 'brain-cpu' } }
 $files = @($M.files | Where-Object { $want -contains $_.for })
 $dl = ($files | Measure-Object -Property bytes -Sum).Sum + $M.uv.bytes
 $needGB = [math]::Ceiling($dl / 1GB * 1.3 + 1)
-if ($Mode -eq 'gpu') { $needGB += 8 } elseif ($Mode -eq 'cpu-full') { $needGB += 3 } else { $needGB += 1 }   # Python packages: PyTorch and friends are big
+if ($Mode -eq 'gpu') { $needGB += 8 } elseif ($Mode -eq 'cpu-full') { $needGB += 3 } elseif ($Mode -eq 'amd') { $needGB += 9 } else { $needGB += 1 }   # Python packages: PyTorch and friends are big; amd: the processor set, plus AMD's ROCm PyTorch and a second copy of the voice packages in runtime\venv-rocm
 $free = [math]::Floor((Get-PSDrive -Name (Split-Path -Qualifier $Kit).TrimEnd(':')).Free / 1GB)
 Say ('Downloads: {0} files, {1:N1} GB. Space needed: about {2} GB; free here: {3} GB.' -f ($files.Count + 1), ($dl / 1GB), $needGB, $free)
 if ($free -lt $needGB) { Fail "not enough free space on this drive (needs about $needGB GB)" }
@@ -175,6 +197,7 @@ $env:UV_LINK_MODE = 'copy'
 $env:UV_NO_PROGRESS = '1'
 $py = Join-Path $Rt 'venv\Scripts\python.exe'
 function Uv { $rc = Native $uvExe @args; if ($rc -ne 0) { Fail ('uv ' + ($args -join ' ')) } }
+function UvTry { $rc = Native $uvExe @args | Select-Object -Last 1; if ([int]$rc -ne 0) { Say ('uv ' + ($args -join ' ') + " stopped (exit $rc)") }; return ([int]$rc -eq 0) }   # a step that may fail: the caller falls back
 Say "Python $($M.python)"
 # --no-bin and --no-registry keep Python inside this folder: no python3.12.exe in the user's .local\bin, no registry key
 Uv python install $M.python --no-bin --no-registry
@@ -186,7 +209,7 @@ if ($Mode -eq 'gpu') {
   Say 'the voice packages'
   Uv pip install --python $py -r (Join-Path $PSScriptRoot 'requirements-gpu.txt')
   Uv pip install --python $py $M.chatterbox --no-deps
-} elseif ($Mode -eq 'cpu-full') {
+} elseif ($Mode -eq 'cpu-full' -or $Mode -eq 'amd') {   # amd: the processor set first, so a failed card step leaves a working voice
   Say 'PyTorch for the processor (about 0.3 GB)'
   Uv pip install --python $py @($M.torch_cpu.packages) --index-url $M.torch_cpu.index
   Say 'the voice packages'
@@ -196,6 +219,28 @@ if ($Mode -eq 'gpu') {
 } else {
   Say 'the voice packages (CPU)'
   Uv pip install --python $py -r (Join-Path $PSScriptRoot 'requirements-cpu.txt')
+}
+if ($Mode -eq 'amd') {   # her acted voice on the AMD card: AMD's ROCm PyTorch in its own venv, so runtime\venv stays whole
+  $pyr = Join-Path $Rt 'venv-rocm\Scripts\python.exe'
+  Say 'her acted voice on the AMD card (experimental): AMD''s ROCm build of PyTorch for gfx1030 (about 1 GB to download), in runtime\venv-rocm'
+  # two steps on purpose: AMD's index alone for PyTorch, then the pinned set from PyPI (one joint resolve stops on uv's first-index rule)
+  $ok = (UvTry venv (Join-Path $Rt 'venv-rocm') --python $M.python --allow-existing --no-python-downloads) -and
+        (UvTry pip install --python $pyr @($M.torch_rocm.packages) --index-url $M.torch_rocm.index) -and
+        (UvTry pip install --python $pyr -r (Join-Path $PSScriptRoot 'requirements-gpu.txt')) -and
+        (UvTry pip install --python $pyr $M.chatterbox --no-deps) -and
+        (UvTry pip install --python $pyr -r (Join-Path $PSScriptRoot 'requirements-cpu.txt'))
+  if ($ok) {
+    $e = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try { $seen = "$(& $pyr -c "import torch; a = torch.cuda.is_available(); print(a, torch.version.hip, torch.cuda.get_device_name(0) if a else 'no card', sep='|')" 2>$null | Select-Object -Last 1)" } finally { $ErrorActionPreference = $e }
+    $p = $seen.Split('|')
+    if ($p[0] -eq 'True') { Say ('the AMD card answers PyTorch: {0} (HIP {1}); her acted voice will run on it, experimentally' -f $p[2], $p[1]) }
+    else { $ok = $false; Say "PyTorch in runtime\venv-rocm does not see the AMD card (torch.cuda.is_available() gave: $($p[0]))" }
+  }
+  if ($ok) { $rc = Native $pyr (Join-Path $Kit 'app\ships_computer.py') --selftest | Select-Object -Last 1; if ([int]$rc -ne 0) { $ok = $false; Say 'the selftest in runtime\venv-rocm failed' } }
+  if (-not $ok) {
+    Say 'Her acted voice falls back to the processor (cpu-full), which is installed and works. runtime\venv-rocm stays for a later try (INSTALL.bat -Voice amd); delete that folder to free its space.'
+    $Mode = 'cpu-full'
+  }
 }
 
 # 5. the models and the brain's engine

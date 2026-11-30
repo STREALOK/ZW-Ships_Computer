@@ -7,6 +7,14 @@ Everything runs on your own PC.
 
 ## What's new
 
+- **30 Nov 2026, later: her acted voice on an AMD card, experimental**.
+  An AMD Radeon RX 6800 or 6900 series card (RDNA2) can try her acted voice, through AMD's ROCm build of PyTorch in its own `runtime\venv-rocm`.
+  It is untested on a real AMD card, and she falls back to the processor when the card does not answer.
+  `AMD-TESTING.md` is a checklist a tester can run, with `app\amd_check.py` for its middle steps.
+- **30 Nov 2026: without an NVIDIA card** ([19e74c7](https://github.com/STREALOK/ZW-Ships_Computer/commit/19e74c725b1bc9f7e2f3578ca00dd36a085e139e)).
+  Her full acted voice can run on the processor, and the installer asks which voice to start with.
+  Her brain can run on an AMD card through llama.cpp's Vulkan build.
+  Her page turns teal when she runs on the processor by design, and chips under the banner say where her voice and her brain run.
 - **29 Nov 2026, later: who said it, room to think, and guest voices**.
   A chat's request or a script's line can open with a short who-said-it frame in her plain voice, then a small chime, then her message.
   Her prompt takes only the modules a message needs, inside a budget measured on your own brain (`app\prompt_costs.py`), shown in Settings.
@@ -35,9 +43,13 @@ Everything runs on your own PC.
   - **acted:** her full acted voice on the processor: slower (several seconds a sentence), about 3 GB more to download, and about 3 GB of memory; 12 GB or more is best;
   - **plain:** Kokoro's Nicole on the processor: the same voice family, small and quick, without the acting.
   Unattended installs take `-Voice acted` or `-Voice plain`, and plain when neither is given.
-- **An AMD card** with 4 GB or more can carry her brain (not her voice yet), through llama.cpp's Vulkan build. The installer finds the card and says so.
+- **An AMD card** with 4 GB or more can carry her brain, through llama.cpp's Vulkan build. The installer finds the card and says so.
   This is meant for AMD cards only, and it has been tested only on an NVIDIA RTX card (Vulkan runs there too), never on an AMD card. Settings can put her brain back on the processor at any time.
-- **Free disk space:** about 17 GB during a GPU install (about 11 GB stays), about 9 GB for her acted voice on the processor, or about 5 GB for the plain CPU version.
+- **An AMD Radeon RX 6800 or 6900 series card** (RDNA2, such as an RX 6900 XT) can also try her acted voice: **experimental, and untested on a real AMD card.**
+  The installer finds the card by its PCI ID and offers it as a third choice, `amd`, or takes `-Voice amd`.
+  It installs her acted voice on the processor first, then AMD's ROCm build of PyTorch in its own `runtime\venv-rocm` (about 1 GB to download, about 4 GB on disk), and falls back to the processor when the card does not answer.
+  Settings says so plainly, and `AMD-TESTING.md` lists the checks a tester can run.
+- **Free disk space:** about 17 GB during a GPU install (about 11 GB stays), about 9 GB for her acted voice on the processor, about 10 GB for her acted voice on an AMD card (the processor's copy included), or about 5 GB for the plain CPU version.
 - [Elite Observatory](https://github.com/Xjph/ObservatoryCore) Core 1.5 or newer, if you want the in-game notices spoken.
   It is optional.
 

@@ -3,6 +3,7 @@
  "release": "https://github.com/STREALOK/ZW-Ships_Computer/releases/download/models-v1/",
  "python": "3.12",
  "torch_cpu": {"index": "https://download.pytorch.org/whl/cpu", "packages": ["torch==2.11.0+cpu", "torchaudio==2.11.0+cpu"]},
+ "torch_rocm": {"index": "https://stable.repo.amd.com/rocm/whl-next/", "packages": ["torch[device-gfx1030]==2.11.0+rocm10.0.0", "torchaudio==2.11.0+rocm10.0.0"], "_note": "experimental: AMD RDNA2 (gfx1030) cards, her acted voice in runtime\\venv-rocm"},
   "torch": {
   "index": "https://download.pytorch.org/whl/cu128",
   "packages": [

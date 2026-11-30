@@ -37,6 +37,10 @@ def main():
     if answers(port):
         print(f"the ship's computer already answers on 127.0.0.1:{port}; this start exits", flush=True)
         return 0
+    rocm = rocm_python()
+    if rocm:   # her voice on the AMD card: she runs from runtime\venv-rocm, where AMD's PyTorch lives
+        print("her voice on the AMD card (experimental): starting from runtime\\venv-rocm", flush=True)
+        return subprocess.call([rocm, os.path.abspath(__file__)] + sys.argv[1:])
     sys.path.insert(0, APP)
     import ships_computer as sc
     cfg = sc.load_cfg()
@@ -48,6 +52,21 @@ def main():
     finally:
         for hook in sc.QUIT_HOOKS:
             hook()
+
+
+def rocm_python(root=None, exe=None):
+    """the ROCm environment's python to hand over to, when config\\install.json says mode «amd» and this is not it; else None"""
+    import json
+    root = root or os.path.dirname(APP)
+    exe = exe or sys.executable
+    try:
+        mode = json.load(open(os.path.join(root, "config", "install.json"), encoding="utf-8-sig")).get("mode")
+    except (OSError, ValueError):
+        return None
+    target = os.path.join(root, "runtime", "venv-rocm", "Scripts", os.path.basename(exe))
+    if mode != "amd" or not os.path.exists(target) or os.path.normcase(os.path.abspath(exe)) == os.path.normcase(os.path.abspath(target)):
+        return None
+    return target
 
 
 if __name__ == "__main__":

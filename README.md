@@ -7,7 +7,11 @@ Everything runs on your own PC.
 
 ## What's new
 
-- **30 Nov 2026, later: her acted voice on an AMD card, experimental**.
+- **1 Dec 2026: callouts ranked and gathered, the notices no callout matches, and your callouts files kept safe**.
+  The Observatory plugin (0.6.0 to 0.6.2) ranks and gathers her callouts and says the nearest find first.
+  A new setting, «Speak notices no callout matches», speaks Observatory's own notices too, on by default.
+  The installer keeps an existing callouts file in use and backs it up first, asks for a path when there is none, and backs up Observatory Explorer's custom criteria file without changing it.
+- **30 Nov 2026, later: her acted voice on an AMD card, experimental** ([6bbd7c8](https://github.com/STREALOK/ZW-Ships_Computer/commit/6bbd7c87920588f3b1368760c67a8eb0536fa6dc)).
   An AMD Radeon RX 6800 or 6900 series card (RDNA2) can try her acted voice, through AMD's ROCm build of PyTorch in its own `runtime\venv-rocm`.
   It is untested on a real AMD card, and she falls back to the processor when the card does not answer.
   `AMD-TESTING.md` is a checklist a tester can run, with `app\amd_check.py` for its middle steps.
@@ -113,6 +117,11 @@ That's the real wording, for writing your own rules.
 It rolls over at 1 MB.
 
 **Callouts.** The file is `%LOCALAPPDATA%\ZW-ShipsComputer\callouts.json`; the installer starts it from [`observatory/callouts.example.json`](observatory/callouts.example.json).
+An existing callouts file stays in use: the installer first copies it to `%LOCALAPPDATA%\ZW-ShipsComputer\backups\`, with the date and time in its name, then asks whether to copy in another file by its path (Enter keeps yours).
+With none there, it asks for the path of your own file, `x` for the exobiology set below, or Enter for the starter file.
+If Observatory's plugin settings point the callouts file somewhere else, the installer uses that file.
+Observatory Explorer's custom criteria file, when Observatory's settings name one, is backed up the same way and never changed; when none is found, the installer asks for its path, and Enter skips it.
+Unattended installs take `-CalloutsFrom <path>` (or `-CalloutsFrom x`) and `-CriteriaFile <path>`.
 Each entry has these fields:
 
 - `match`: words found in the notice's title or detail, any case.
@@ -135,7 +144,7 @@ The file is read again whenever it changes, and a broken file is skipped, never 
 - possible and confirmed finds told apart, with the pulse alarm for a confirmed Stratum;
 - first finds for the galactic codex, and Earth-like worlds.
 
-To use it, copy it over `%LOCALAPPDATA%\ZW-ShipsComputer\callouts.json`, or copy the rules you want into yours.
+To use it, copy it over `%LOCALAPPDATA%\ZW-ShipsComputer\callouts.json`, type `x` at the installer's callouts question, or copy the rules you want into yours.
 Its match words are best guesses at BioInsights' wording.
 The notice log on the Nicole tab shows the real text, so adjust them to what your log shows.
 

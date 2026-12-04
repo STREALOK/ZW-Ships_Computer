@@ -17,6 +17,9 @@ Options (after INSTALL.bat, e.g.  INSTALL.bat -Brain github):
   -NoPlugin                 leave Elite Observatory alone
   -NoStart                  do not start the ship's computer at the end
   -NoHome                   leave %LOCALAPPDATA%\ZW-ShipsComputer alone (for test installs)
+  -CalloutsFrom <path>|x    copy this callouts file in as hers (x: the exobiology set), the old one backed up first;
+                            without it the installer asks, and an existing file stays in use (Enter keeps it)
+  -CriteriaFile <path>      Observatory Explorer's custom criteria file to back up, when Observatory's settings name none
   -DryRun                   show the plan and the space it needs, change nothing
   -VoicePlay ask|yes|no     her voice-play library, an opt-in (ask: the installer asks, No by default)
   -SeedStash ask|yes|no     the Seed Stash, an opt-in, once it ships in the kit (ask: as above)
@@ -36,6 +39,10 @@ param(
   [switch]$NoPlugin,
   [switch]$NoStart,
   [switch]$NoHome,
+  [string]$CalloutsFrom = '',
+  [string]$CriteriaFile = '',
+  [string]$HomeDir = '',       # for testing only: a stand-in for %LOCALAPPDATA%\ZW-ShipsComputer
+  [string]$ObsSettings = '',   # for testing only: a stand-in for Observatory's user.config
   [switch]$DryRun
 )
 $ErrorActionPreference = 'Stop'
@@ -274,6 +281,7 @@ $on = 'off'; if (Ask-OptIn 'guest voices in play (another voice may say a play l
 
 # 6. GitHub brain: the token, stored for this Windows user only (DPAPI)
 $home2 = Join-Path $env:LOCALAPPDATA 'ZW-ShipsComputer'
+if ($HomeDir) { $home2 = $HomeDir }   # a stand-in, for testing only
 New-Item -ItemType Directory -Force $home2 | Out-Null
 if ($Brain -eq 'github' -and -not (Test-Path (Join-Path $home2 'github-token.dpapi'))) {
   Say 'Paste a GitHub fine-grained token with the "Models: read" permission (github.com > Settings > Developer settings).'
@@ -282,10 +290,78 @@ if ($Brain -eq 'github' -and -not (Test-Path (Join-Path $home2 'github-token.dpa
 }
 
 # 7. Elite Observatory: the plugin, and where to find this folder
+function Get-ObsPaths {   # Nicole's callouts file and Explorer's custom criteria file, from Observatory's newest user.config
+  $r = @{ callouts = $null; criteria = $null }
+  try {
+    $cfg = $ObsSettings
+    if (-not $cfg) {
+      $cfg = Get-ChildItem -LiteralPath (Join-Path $env:LOCALAPPDATA 'ObservatoryCore') -Recurse -Filter user.config -ErrorAction Stop |
+        Sort-Object { $v = [version]'0.0'; [void][version]::TryParse($_.Directory.Name, [ref]$v); $v } | Select-Object -Last 1 -ExpandProperty FullName
+    }
+    if ($cfg) {
+      [xml]$x = Get-Content -Raw -LiteralPath $cfg
+      $node = $x.SelectNodes('//setting') | Where-Object { $_.name -eq 'PluginSettings' } | Select-Object -First 1
+      $j = $node.value | ConvertFrom-Json
+      foreach ($p in $j.PSObject.Properties) {
+        $o = $p.Value
+        if ($o -and ($o.PSObject.Properties.Name -contains 'CalloutsFile') -and $o.CalloutsFile) { $r.callouts = [Environment]::ExpandEnvironmentVariables($o.CalloutsFile) }
+        if ($o -and ($o.PSObject.Properties.Name -contains 'CustomCriteriaFile') -and $o.CustomCriteriaFile) { $r.criteria = [Environment]::ExpandEnvironmentVariables($o.CustomCriteriaFile) }
+      }
+    }
+  } catch {}
+  return $r
+}
+function Backup-File([string]$p) {   # a timestamped copy in backups\, checked by sha256; never over an earlier copy
+  $bk = Join-Path $home2 'backups'
+  New-Item -ItemType Directory -Force $bk | Out-Null
+  $stem = [IO.Path]::GetFileNameWithoutExtension($p) + '.' + (Get-Date -Format 'yyyyMMdd-HHmmss'); $ext = [IO.Path]::GetExtension($p)
+  $dest = Join-Path $bk ($stem + $ext); $n = 1
+  while (Test-Path -LiteralPath $dest) { $dest = Join-Path $bk ('{0}-{1}{2}' -f $stem, $n, $ext); $n++ }
+  Copy-Item -LiteralPath $p -Destination $dest
+  if ((Sha $p) -ne (Sha $dest)) { Fail "the backup of $p did not match its original" }
+  Say "backed up: $p -> $dest"
+}
+function Test-Callouts([string]$p) { try { $null = Get-Content -Raw -LiteralPath $p | ConvertFrom-Json; return $true } catch { return $false } }
 if (-not $NoHome) {
   Set-Content -LiteralPath (Join-Path $home2 'home.txt') -Value $Kit -Encoding UTF8
+  # 7a. the callouts files (his word, 1 Dec 2026): Nicole's callouts file and Observatory Explorer's custom criteria file,
+  #     both found from Observatory's own settings; an existing one stays in use and is backed up first; a missing one can
+  #     be given by path; neither app's settings are changed
+  $obsp = Get-ObsPaths
+  $coDefault = Join-Path (Join-Path $env:LOCALAPPDATA 'ZW-ShipsComputer') 'callouts.json'
   $co = Join-Path $home2 'callouts.json'
-  if (-not (Test-Path -LiteralPath $co)) { Copy-Item -LiteralPath (Join-Path $Kit 'observatory\callouts.example.json') -Destination $co; Say "A starter callouts file: $co" }
+  if ($obsp.callouts -and ($obsp.callouts -ne $coDefault)) { $co = $obsp.callouts }   # the plugin's setting points elsewhere: that file is hers
+  $ask = [Environment]::UserInteractive
+  $typed = $CalloutsFrom
+  $had = Test-Path -LiteralPath $co -PathType Leaf; $copied = $false
+  if ($had) {
+    Backup-File $co
+    Say "Nicole's callouts file found: $co"
+    if (-not $typed -and $ask) { $typed = "$(Read-Host 'Press Enter to keep it, or type the path of another callouts file to copy in')".Trim().Trim('"') }
+  } else {
+    Say "No callouts file yet at $co."
+    if (-not $typed -and $ask) { $typed = "$(Read-Host 'Type the path of your own callouts file to copy in, x for the exobiology set, or press Enter for the starter file')".Trim().Trim('"') }
+  }
+  $from = $null
+  if ($typed -eq 'x') { $from = Join-Path $Kit 'observatory\callouts.exobiology.json' } elseif ($typed) { $from = $typed }
+  if ($from) {
+    if (-not (Test-Path -LiteralPath $from -PathType Leaf)) { Say "No file at $from; Nicole's callouts file is left as it was." }
+    elseif (-not (Test-Callouts $from)) { Say "$from is not a callouts file she can read (not JSON); Nicole's callouts file is left as it was." }
+    elseif ((Test-Path -LiteralPath $co) -and ((Resolve-Path -LiteralPath $from).Path -eq (Resolve-Path -LiteralPath $co).Path)) { Say "That is the file already in use: $co" }
+    else { New-Item -ItemType Directory -Force (Split-Path -Parent $co) | Out-Null; Copy-Item -LiteralPath $from -Destination $co -Force; $copied = $true; Say "copied in: $from -> $co" }
+  }
+  if ($had -and -not $copied) { Say "Nicole's callouts file stays in use: $co" }
+  if (-not (Test-Path -LiteralPath $co)) { New-Item -ItemType Directory -Force (Split-Path -Parent $co) | Out-Null; Copy-Item -LiteralPath (Join-Path $Kit 'observatory\callouts.example.json') -Destination $co; Say "A starter callouts file: $co" }
+  $cr = $obsp.criteria
+  if ($CriteriaFile) { $cr = $CriteriaFile }
+  if ($cr -and (Test-Path -LiteralPath $cr -PathType Leaf)) { Backup-File $cr; Say "Observatory's custom criteria file stays in use, untouched: $cr" }
+  else {
+    if ($cr) { Say "Observatory's custom criteria file was not found at $cr." } else { Say 'No Observatory custom criteria file was found in its settings.' }
+    if ($ask -and -not $CriteriaFile) {
+      $t = "$(Read-Host 'If you use one, type its path to back it up, or press Enter to skip')".Trim().Trim('"')
+      if ($t -and (Test-Path -LiteralPath $t -PathType Leaf)) { Backup-File $t } elseif ($t) { Say "No file at $t; nothing backed up." }
+    }
+  }
 }
 if (-not $NoPlugin) {
   $obs = 'C:\Program Files\Elite Observatory'

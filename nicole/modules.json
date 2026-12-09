@@ -1,8 +1,8 @@
 {
- "_about": "Her modules: each goes into her prompt only when its mode says so, inside the cap. mode: off, auto (when one of its trigger words is in the message) or always. Edit the triggers or modes here, then run app/prompt_costs.py once while her brain is awake, so the costs are measured on your own brain. The sound palette goes in only with the voice-play opt-in.",
+ "_about": "Its modules: each goes into its prompt only when its mode says so, inside the cap. mode: off, auto (when one of its trigger words is in the message) or always. Edit the triggers or modes here, then run app/prompt_costs.py once while its brain is awake, so the costs are measured on your own brain. The sound palette goes in only with the voice-play opt-in.",
  "cap_tokens": 2048,
  "modules": [
-  {"name": "About herself", "file": "shelf/Nicole.md", "mode": "auto", "triggers": ["yourself", "who are you", "what are you", "your job", "nicole"]},
+  {"name": "About itself", "file": "shelf/Nicole.md", "mode": "auto", "triggers": ["yourself", "who are you", "what are you", "your job", "nicole"]},
   {"name": "TT", "file": "shelf/TT.md", "mode": "auto", "triggers": ["tt", "tree tenets", "tenet", "tenets"]},
   {"name": "Seed Stash", "file": "shelf/Seed Stash.md", "mode": "auto", "triggers": ["seed stash", "stash", "starter"]},
   {"name": "Sound palette", "file": "SOUNDS.md", "mode": "auto", "triggers": ["sound", "sounds", "tag", "tags", "emphasis", "sigh", "laugh", "hum", "whisper", "groan", "gasp"]}

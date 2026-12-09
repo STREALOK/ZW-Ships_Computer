@@ -1,9 +1,9 @@
 """amd_check.py - ZW Ship's Computer: the AMD card checks (experimental), steps 2 to 4 of AMD-TESTING.md in one run.
-Stop her first (STOP.bat), then from her folder:
+Stop it first (STOP.bat), then from its folder:
     runtime\\venv-rocm\\Scripts\\python.exe app\\amd_check.py
-It prints how PyTorch sees the card, loads her acted voice on it, makes three lines with their timings, and reads the card's
+It prints how PyTorch sees the card, loads the ship’s acted voice on it, makes three lines with their timings, and reads the card's
 memory before and after. The lines land in logs\\amd-check-cuda-1.wav to -3.wav, for you to listen to.
-    --cpu     the same three lines on the processor, to compare the speed (any of her Python environments)
+    --cpu     the same three lines on the processor, to compare the speed (any of its Python environments)
     --help    this text
 Made by Rook and Claudia, 2026. MIT licence.
 """
@@ -16,7 +16,7 @@ LINES = ("Ready, captain.",
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="the AMD card checks for her acted voice (experimental): see AMD-TESTING.md")
+    ap = argparse.ArgumentParser(description="the AMD card checks for the ship’s acted voice (experimental): see AMD-TESTING.md")
     ap.add_argument("--cpu", action="store_true", help="the same three lines on the processor, to compare")
     a = ap.parse_args(argv)
     import numpy as np
@@ -37,10 +37,10 @@ def main(argv=None):
     import soundfile as sf
     t0 = time.perf_counter()
     m = ChatterboxTurboTTS.from_local(os.path.join(ROOT, "models", "chatterbox-turbo"), device=dev)
-    _norm = m.norm_loudness   # numpy 2 returns float64 here; back to float32, loudness kept (as her server does)
+    _norm = m.norm_loudness   # numpy 2 returns float64 here; back to float32, loudness kept (as its server does)
     m.norm_loudness = lambda wav, sr, target_lufs=-27: np.asarray(_norm(wav, sr, target_lufs), dtype=np.float32)
     m.prepare_conditionals(os.path.join(ROOT, "voices", "nicole-ref.wav"))
-    print(f"step 3: her acted voice loaded on {dev} in {time.perf_counter() - t0:.1f} s", flush=True)
+    print(f"step 3: the ship’s acted voice loaded on {dev} in {time.perf_counter() - t0:.1f} s", flush=True)
     os.makedirs(os.path.join(ROOT, "logs"), exist_ok=True)
     for i, line in enumerate(LINES, 1):
         t1 = time.perf_counter()

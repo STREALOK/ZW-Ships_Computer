@@ -1,9 +1,9 @@
-"""prompt_costs.py - ZW Ship's Computer: measures her prompt's token costs on your own local brain, so the budget on her page
-and the module loader count real tokens, not guesses. It asks the brain's /tokenize for her seed (as she sends it) and for
+"""prompt_costs.py - ZW Ship's Computer: measures its prompt's token costs on your own local brain, so the budget on its page
+and the module loader count real tokens, not guesses. It asks the brain's /tokenize for its seed (as it sends it) and for
 each module in nicole\\modules.json, and writes nicole\\prompt-costs.json.
 Use: prompt_costs.py [--url http://127.0.0.1:8081] | --selftest | --help
-Her brain must be awake: chat with her once, or press «Wake her brain» on her page. Run it again after you change her seed,
-her shelf or modules.json. Made by Rook and Claudia, 2026.
+Its brain must be awake: chat with it once, or press «Wake its brain» on its page. Run it again after you change its seed,
+its shelf or modules.json. Made by Rook and Claudia, 2026.
 """
 import datetime, json, os, sys, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -17,7 +17,7 @@ def module_key(m):
 
 
 def measure(count, folder=None, captain="Commander"):
-    """her seed's system text (her captain's name filled in) and each module, counted by count(text) -> tokens"""
+    """its seed's system text (its captain's name filled in) and each module, counted by count(text) -> tokens"""
     folder = folder or core.NICOLE_DIR
     seed = core.seed_messages(folder)[0]["content"].replace("{captain}", captain)
     rows = [{"piece": "seed (system text)", "tokens": count(seed)}]
@@ -41,12 +41,12 @@ def selftest():
     ok = True
     try:
         os.makedirs(os.path.join(td, "shelf"))
-        open(os.path.join(td, "SEED.md"), "w", encoding="utf-8").write("You are Nicole, fond of {captain}.\n")
+        open(os.path.join(td, "SEED.md"), "w", encoding="utf-8").write("You are Z, fond of {captain}.\n")
         open(os.path.join(td, "shelf", "Moon.md"), "w", encoding="utf-8").write("The moon hums.\n")
         json.dump({"cap_tokens": 2048, "modules": [{"name": "Moon", "file": "shelf/Moon.md", "mode": "auto", "triggers": ["moon"]}]},
                   open(os.path.join(td, "modules.json"), "w", encoding="utf-8"))
         r = measure(lambda t: len(t.split()), td)
-        ok &= r["seed_prompt_today"] == len("You are Nicole, fond of Commander.".split()) and r["rows"][1] == {"piece": "shelf: Moon.md", "tokens": 3}
+        ok &= r["seed_prompt_today"] == len("You are Z, fond of Commander.".split()) and r["rows"][1] == {"piece": "shelf: Moon.md", "tokens": 3}
         json.dump(r, open(os.path.join(td, "prompt-costs.json"), "w", encoding="utf-8"))
         ok &= core.load_modules(os.path.join(td, "modules.json"))[1][0]["measured"] is True
     finally:
@@ -65,7 +65,7 @@ def main(argv):
     try:
         r = measure(tokenizer(url))
     except OSError as e:
-        print(f"her brain is not answering at {url}: chat with her once, or press «Wake her brain» on her page, then run this again ({e!r:.80})")
+        print(f"its brain is not answering at {url}: chat with it once, or press «Wake its brain» on its page, then run this again ({e!r:.80})")
         return 2
     p = os.path.join(core.NICOLE_DIR, "prompt-costs.json")
     with open(p + ".new", "w", encoding="utf-8", newline="\n") as fh:

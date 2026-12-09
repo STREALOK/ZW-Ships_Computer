@@ -1,4 +1,4 @@
-"""start.py - ZW Ship's Computer launcher: starts the ship's computer with no windows. Her brain (llama-server, when the
+"""start.py - ZW Ship's Computer launcher: starts the ship's computer with no windows. Its brain (llama-server, when the
 brain is local and installed) wakes on the first chat and sleeps after brain_idle_s; "brain_on_start": true in
 config\\computer.json starts it here at once, as before. With --exit-with PID both stop when that process ends: the Observatory plugin passes
 Observatory's own process id, so the computer starts and stops with Observatory. Output goes to logs\\start.log.
@@ -38,8 +38,8 @@ def main():
         print(f"the ship's computer already answers on 127.0.0.1:{port}; this start exits", flush=True)
         return 0
     rocm = rocm_python()
-    if rocm:   # her voice on the AMD card: she runs from runtime\venv-rocm, where AMD's PyTorch lives
-        print("her voice on the AMD card (experimental): starting from runtime\\venv-rocm", flush=True)
+    if rocm:   # the ship’s voice on the AMD card: it runs from runtime\venv-rocm, where AMD's PyTorch lives
+        print("the ship’s voice on the AMD card (experimental): starting from runtime\\venv-rocm", flush=True)
         return subprocess.call([rocm, os.path.abspath(__file__)] + sys.argv[1:])
     sys.path.insert(0, APP)
     import ships_computer as sc

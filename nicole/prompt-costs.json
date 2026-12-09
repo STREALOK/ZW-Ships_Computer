@@ -1,5 +1,5 @@
 {
- "measured_at": "2026-11-29T10:37:21+01:00",
+ "measured_at": "2026-12-09T12:58:05+01:00",
  "seed_prompt_today": 834,
  "rows": [
   {
@@ -8,7 +8,7 @@
   },
   {
    "piece": "shelf: Nicole.md",
-   "tokens": 205
+   "tokens": 204
   },
   {
    "piece": "shelf: TT.md",

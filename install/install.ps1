@@ -6,8 +6,8 @@ this one run. Everything lands inside this folder (runtime\ and models\), except
 Every download is checked against the sha256 in install\manifest.json; a file that does not match is refused.
 Options (after INSTALL.bat, e.g.  INSTALL.bat -Brain github):
   -Mode auto|gpu|cpu|cpu-full|amd  auto: Chatterbox voices on an NVIDIA GPU (compute 7.0 or newer, 5.5 GB or more), else the processor:
-                            cpu is Kokoro's Nicole (small, quick); cpu-full is her acted Chatterbox voice on the processor (slower);
-                            amd is her acted voice on an AMD Radeon RX 6800 or 6900 series card (RDNA2), EXPERIMENTAL: untested
+                            cpu is Kokoro's Nicole (small, quick); cpu-full is the ship's acted Chatterbox voice on the processor (slower);
+                            amd is the ship's acted voice on an AMD Radeon RX 6800 or 6900 series card (RDNA2), EXPERIMENTAL: untested
                             on a real AMD card, and it falls back to cpu-full when the card does not answer (AMD-TESTING.md)
   -Voice acted|plain|amd    on a PC without that card: acted (cpu-full), plain (cpu) or amd (offered only when an RDNA2 card
                             is found); asked when left out and the run is interactive, the earlier choice kept on a re-run,
@@ -17,11 +17,11 @@ Options (after INSTALL.bat, e.g.  INSTALL.bat -Brain github):
   -NoPlugin                 leave Elite Observatory alone
   -NoStart                  do not start the ship's computer at the end
   -NoHome                   leave %LOCALAPPDATA%\ZW-ShipsComputer alone (for test installs)
-  -CalloutsFrom <path>|x    copy this callouts file in as hers (x: the exobiology set), the old one backed up first;
+  -CalloutsFrom <path>|x    copy this callouts file in as its own (x: the exobiology set), the old one backed up first;
                             without it the installer asks, and an existing file stays in use (Enter keeps it)
   -CriteriaFile <path>      Observatory Explorer's custom criteria file to back up, when Observatory's settings name none
   -DryRun                   show the plan and the space it needs, change nothing
-  -VoicePlay ask|yes|no     her voice-play library, an opt-in (ask: the installer asks, No by default)
+  -VoicePlay ask|yes|no     the ship's voice-play library, an opt-in (ask: the installer asks, No by default)
   -SeedStash ask|yes|no     the Seed Stash, an opt-in, once it ships in the kit (ask: as above)
   -GuestVoices ask|yes|no   guest voices in play, an opt-in (ask: as above)
 Made by Rook and Claudia, 2026. MIT licence.
@@ -80,7 +80,7 @@ if ($Mode -eq 'auto') {
     }
   } catch { Say 'No NVIDIA GPU found; using the CPU voices.' }
 } elseif ($Mode -eq 'gpu') { $BrainGpu = $true }
-# 1a. no NVIDIA card for her brain: an AMD card can carry it, through llama.cpp's Vulkan build
+# 1a. no NVIDIA card for its brain: an AMD card can carry it, through llama.cpp's Vulkan build
 $BrainBuild = 'cpu'
 if ($BrainGpu) { $BrainBuild = 'cuda' }
 if (-not $BrainGpu -and $Brain -eq 'local') {
@@ -100,20 +100,20 @@ if (-not $BrainGpu -and $Brain -eq 'local') {
   }
   if ($amd) {
     $gb = [math]::Round($amd.bytes / 1GB, 1)
-    if ($amd.bytes -ge 4GB) { Say ("AMD card: {0}, {1} GB. Her brain goes on it through llama.cpp's Vulkan build: meant for AMD cards, and tested by the maker only on an NVIDIA card." -f $amd.name, $gb); $BrainGpu = $true; $BrainBuild = 'vulkan' }
-    else { Say ("AMD graphics: {0}, {1} GB: too little for her brain (most likely a built-in chip); her brain stays on the processor." -f $amd.name, $gb) }
+    if ($amd.bytes -ge 4GB) { Say ("AMD card: {0}, {1} GB. Its brain goes on it through llama.cpp's Vulkan build: meant for AMD cards, and tested by the maker only on an NVIDIA card." -f $amd.name, $gb); $BrainGpu = $true; $BrainBuild = 'vulkan' }
+    else { Say ("AMD graphics: {0}, {1} GB: too little for its brain (most likely a built-in chip); its brain stays on the processor." -f $amd.name, $gb) }
   }
 }
-# 1b. an AMD RDNA2 card (Radeon RX 6800 or 6900 series, gfx1030) can try her acted voice through AMD's ROCm PyTorch: experimental
+# 1b. an AMD RDNA2 card (Radeon RX 6800 or 6900 series, gfx1030) can try the ship's acted voice through AMD's ROCm PyTorch: experimental
 $Rdna2 = $null
 if ($Mode -eq 'cpu' -or $Mode -eq 'amd') {
   $cards = @()
   if ($AmdPnp) { $cards = @(@{ Name = 'a stand-in reading'; PNPDeviceID = $AmdPnp }) }
   else { try { $cards = @(Get-CimInstance Win32_VideoController -ErrorAction Stop) } catch {} }
   foreach ($c in $cards) { if ("$($c.PNPDeviceID)" -match 'VEN_1002&DEV_(73AF|73BF)') { $Rdna2 = '{0} ({1})' -f $c.Name, $Matches[0]; break } }
-  if ($Rdna2) { Say "RDNA2 card: $Rdna2. Her acted voice can try it through AMD's ROCm build of PyTorch: experimental, and untested on a real AMD card." }
+  if ($Rdna2) { Say "RDNA2 card: $Rdna2. The ship's acted voice can try it through AMD's ROCm build of PyTorch: experimental, and untested on a real AMD card." }
 }
-# 1c. a PC without that card: her acted voice on the processor, her plain voice, or (with an RDNA2 card) the AMD card
+# 1c. a PC without that card: the ship's acted voice on the processor, the ship's plain voice, or (with an RDNA2 card) the AMD card
 $autoCpu = ($Mode -eq 'cpu' -and -not $PSBoundParameters.ContainsKey('Mode'))
 if ($Mode -eq 'cpu' -and ($autoCpu -or $Voice)) {
   if (-not $Voice) {   # a re-run keeps the earlier choice
@@ -121,32 +121,32 @@ if ($Mode -eq 'cpu' -and ($autoCpu -or $Voice)) {
     if ($prev -eq 'cpu-full') { $Voice = 'acted' } elseif ($prev -eq 'cpu') { $Voice = 'plain' } elseif ($prev -eq 'amd' -and $Rdna2) { $Voice = 'amd' }
   }
   if (-not $Voice -and [Environment]::UserInteractive -and -not $DryRun) {
-    Say 'No NVIDIA graphics card for her acted voice. Two ways to run her on the processor:'
-    Say '  acted: her full acted voice (Chatterbox) on the processor: about 3 GB more to download, about 3 GB of memory, several seconds a sentence'
+    Say 'No NVIDIA graphics card for the ship''s acted voice. Two ways to run it on the processor:'
+    Say '  acted: its full acted voice (Chatterbox) on the processor: about 3 GB more to download, about 3 GB of memory, several seconds a sentence'
     Say '  plain: Kokoro''s Nicole: small and quick, without the acting (you can reinstall with -Voice acted later)'
     if ($Rdna2) {
-      Say '  amd: her acted voice on the AMD card: EXPERIMENTAL, untested on a real AMD card; about 1 GB more to download, and she falls back to the processor if the card does not answer'
+      Say '  amd: the ship''s acted voice on the AMD card: EXPERIMENTAL, untested on a real AMD card; about 1 GB more to download, and it falls back to the processor if the card does not answer'
       $a = Read-Host 'Which: [a]md card, [y] acted on the processor, or [N] plain?'
       if ($a -match '^(a|amd)$') { $Voice = 'amd' } elseif ($a -match '^(y|yes)$') { $Voice = 'acted' } else { $Voice = 'plain' }
     } else {
-      $a = Read-Host 'Her acted voice on the processor? [y/N]'
+      $a = Read-Host 'The ship''s acted voice on the processor? [y/N]'
       if ($a -match '^(y|yes)$') { $Voice = 'acted' } else { $Voice = 'plain' }
     }
   }
-  if ($Voice -eq 'amd' -and -not $Rdna2) { Say 'No RDNA2 card found (PCI VEN_1002 with DEV_73AF or DEV_73BF), so her acted voice goes on the processor instead.'; $Voice = 'acted' }
+  if ($Voice -eq 'amd' -and -not $Rdna2) { Say 'No RDNA2 card found (PCI VEN_1002 with DEV_73AF or DEV_73BF), so the ship''s acted voice goes on the processor instead.'; $Voice = 'acted' }
   if ($Voice -eq 'amd') { $Mode = 'amd' }
   if ($Voice -eq 'acted') { $Mode = 'cpu-full' }
 }
 if ($Mode -eq 'amd' -and -not $Rdna2) { Say 'WARNING: no RDNA2 card found (PCI VEN_1002 with DEV_73AF or DEV_73BF); -Mode amd tries it anyway, as asked, and falls back to the processor if PyTorch cannot see a card.' }
 if ($Mode -eq 'cpu-full') {
   $ramGB = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
-  if ($ramGB -lt 12) { Say ("WARNING: this PC has about {0} GB of memory. Her acted voice on the processor needs about 3 GB of it, and her brain more; under 12 GB other programs may slow down. -Voice plain is the lighter choice." -f $ramGB) }
+  if ($ramGB -lt 12) { Say ("WARNING: this PC has about {0} GB of memory. The ship's acted voice on the processor needs about 3 GB of it, and its brain more; under 12 GB other programs may slow down. -Voice plain is the lighter choice." -f $ramGB) }
 }
 Say "Voices: $Mode (gpu = Chatterbox acting Nicole on the card; cpu-full = the same on the processor; amd = the same on an AMD RDNA2 card, experimental; cpu = Kokoro's Nicole). Brain: $Brain$(if ($Brain -eq 'local') { if ($BrainGpu) { ' on the GPU' } else { ' on the CPU' } })"
 
 # 2. the plan
 $want = @('voices')
-if ($Mode -eq 'gpu' -or $Mode -eq 'cpu-full' -or $Mode -eq 'amd') { $want += 'gpu' }   # her acted voice's models
+if ($Mode -eq 'gpu' -or $Mode -eq 'cpu-full' -or $Mode -eq 'amd') { $want += 'gpu' }   # the models for the ship's acted voice
 if ($Brain -eq 'local') { $want += 'brain'; if ($BrainBuild -eq 'cuda') { $want += 'brain-gpu' } elseif ($BrainBuild -eq 'vulkan') { $want += 'brain-vulkan' } else { $want += 'brain-cpu' } }
 $files = @($M.files | Where-Object { $want -contains $_.for })
 $dl = ($files | Measure-Object -Property bytes -Sum).Sum + $M.uv.bytes
@@ -222,14 +222,14 @@ if ($Mode -eq 'gpu') {
   Say 'the voice packages'
   Uv pip install --python $py -r (Join-Path $PSScriptRoot 'requirements-gpu.txt')
   Uv pip install --python $py $M.chatterbox --no-deps
-  Uv pip install --python $py -r (Join-Path $PSScriptRoot 'requirements-cpu.txt')   # Kokoro too: her quick voice for alarms
+  Uv pip install --python $py -r (Join-Path $PSScriptRoot 'requirements-cpu.txt')   # Kokoro too: its quick voice for alarms
 } else {
   Say 'the voice packages (CPU)'
   Uv pip install --python $py -r (Join-Path $PSScriptRoot 'requirements-cpu.txt')
 }
-if ($Mode -eq 'amd') {   # her acted voice on the AMD card: AMD's ROCm PyTorch in its own venv, so runtime\venv stays whole
+if ($Mode -eq 'amd') {   # the ship's acted voice on the AMD card: AMD's ROCm PyTorch in its own venv, so runtime\venv stays whole
   $pyr = Join-Path $Rt 'venv-rocm\Scripts\python.exe'
-  Say 'her acted voice on the AMD card (experimental): AMD''s ROCm build of PyTorch for gfx1030 (about 1 GB to download), in runtime\venv-rocm'
+  Say 'the ship''s acted voice on the AMD card (experimental): AMD''s ROCm build of PyTorch for gfx1030 (about 1 GB to download), in runtime\venv-rocm'
   # two steps on purpose: AMD's index alone for PyTorch, then the pinned set from PyPI (one joint resolve stops on uv's first-index rule)
   $ok = (UvTry venv (Join-Path $Rt 'venv-rocm') --python $M.python --allow-existing --no-python-downloads) -and
         (UvTry pip install --python $pyr @($M.torch_rocm.packages) --index-url $M.torch_rocm.index) -and
@@ -240,12 +240,12 @@ if ($Mode -eq 'amd') {   # her acted voice on the AMD card: AMD's ROCm PyTorch i
     $e = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     try { $seen = "$(& $pyr -c "import torch; a = torch.cuda.is_available(); print(a, torch.version.hip, torch.cuda.get_device_name(0) if a else 'no card', sep='|')" 2>$null | Select-Object -Last 1)" } finally { $ErrorActionPreference = $e }
     $p = $seen.Split('|')
-    if ($p[0] -eq 'True') { Say ('the AMD card answers PyTorch: {0} (HIP {1}); her acted voice will run on it, experimentally' -f $p[2], $p[1]) }
+    if ($p[0] -eq 'True') { Say ('the AMD card answers PyTorch: {0} (HIP {1}); the ship''s acted voice will run on it, experimentally' -f $p[2], $p[1]) }
     else { $ok = $false; Say "PyTorch in runtime\venv-rocm does not see the AMD card (torch.cuda.is_available() gave: $($p[0]))" }
   }
   if ($ok) { $rc = Native $pyr (Join-Path $Kit 'app\ships_computer.py') --selftest | Select-Object -Last 1; if ([int]$rc -ne 0) { $ok = $false; Say 'the selftest in runtime\venv-rocm failed' } }
   if (-not $ok) {
-    Say 'Her acted voice falls back to the processor (cpu-full), which is installed and works. runtime\venv-rocm stays for a later try (INSTALL.bat -Voice amd); delete that folder to free its space.'
+    Say 'The ship''s acted voice falls back to the processor (cpu-full), which is installed and works. runtime\venv-rocm stays for a later try (INSTALL.bat -Voice amd); delete that folder to free its space.'
     $Mode = 'cpu-full'
   }
 }
@@ -262,15 +262,15 @@ if ($LASTEXITCODE -ne 0) { Fail 'writing config\install.json' }
 & $py (Join-Path $Kit 'app\ships_computer.py') --selftest
 if ($LASTEXITCODE -ne 0) { Fail 'the selftest' }
 
-# 5b. the opt-ins: each off unless chosen (her page's Opt-ins card and OPT-INS.bat change them later)
+# 5b. the opt-ins: each off unless chosen (its page's Opt-ins card and OPT-INS.bat change them later)
 function Ask-OptIn([string]$what, [string]$given) {
   if ($given -eq 'yes') { return $true }
   if ($given -eq 'no') { return $false }
-  Say "Opt-in: $what. It is off unless you choose it; we recommend trying her plain first, then adding one at a time."
+  Say "Opt-in: $what. It is off unless you choose it; we recommend trying it plain first, then adding one at a time."
   $a = Read-Host 'Turn it on now? [y/N]'
   return ($a -match '^(y|yes)$')
 }
-$on = 'off'; if (Ask-OptIn 'her voice-play library (the sound palette, the performer and the Sound lab)' $VoicePlay) { $on = 'on' }
+$on = 'off'; if (Ask-OptIn 'the ship''s voice-play library (the sound palette, the performer and the Sound lab)' $VoicePlay) { $on = 'on' }
 & $py (Join-Path $Kit 'app\optin.py') voice_play $on
 if (Test-Path -LiteralPath (Join-Path $Kit 'nicole\seed-stash\START.md')) {
   $on = 'off'; if (Ask-OptIn 'the Seed Stash (a starter for small local models)' $SeedStash) { $on = 'on' }
@@ -290,7 +290,7 @@ if ($Brain -eq 'github' -and -not (Test-Path (Join-Path $home2 'github-token.dpa
 }
 
 # 7. Elite Observatory: the plugin, and where to find this folder
-function Get-ObsPaths {   # Nicole's callouts file and Explorer's custom criteria file, from Observatory's newest user.config
+function Get-ObsPaths {   # Z's callouts file and Explorer's custom criteria file, from Observatory's newest user.config
   $r = @{ callouts = $null; criteria = $null }
   try {
     $cfg = $ObsSettings
@@ -324,19 +324,19 @@ function Backup-File([string]$p) {   # a timestamped copy in backups\, checked b
 function Test-Callouts([string]$p) { try { $null = Get-Content -Raw -LiteralPath $p | ConvertFrom-Json; return $true } catch { return $false } }
 if (-not $NoHome) {
   Set-Content -LiteralPath (Join-Path $home2 'home.txt') -Value $Kit -Encoding UTF8
-  # 7a. the callouts files (his word, 1 Dec 2026): Nicole's callouts file and Observatory Explorer's custom criteria file,
+  # 7a. the callouts files (his word, 1 Dec 2026): Z's callouts file and Observatory Explorer's custom criteria file,
   #     both found from Observatory's own settings; an existing one stays in use and is backed up first; a missing one can
   #     be given by path; neither app's settings are changed
   $obsp = Get-ObsPaths
   $coDefault = Join-Path (Join-Path $env:LOCALAPPDATA 'ZW-ShipsComputer') 'callouts.json'
   $co = Join-Path $home2 'callouts.json'
-  if ($obsp.callouts -and ($obsp.callouts -ne $coDefault)) { $co = $obsp.callouts }   # the plugin's setting points elsewhere: that file is hers
+  if ($obsp.callouts -and ($obsp.callouts -ne $coDefault)) { $co = $obsp.callouts }   # the plugin's setting points elsewhere: that file is its own
   $ask = [Environment]::UserInteractive
   $typed = $CalloutsFrom
   $had = Test-Path -LiteralPath $co -PathType Leaf; $copied = $false
   if ($had) {
     Backup-File $co
-    Say "Nicole's callouts file found: $co"
+    Say "Z's callouts file found: $co"
     if (-not $typed -and $ask) { $typed = "$(Read-Host 'Press Enter to keep it, or type the path of another callouts file to copy in')".Trim().Trim('"') }
   } else {
     Say "No callouts file yet at $co."
@@ -345,12 +345,12 @@ if (-not $NoHome) {
   $from = $null
   if ($typed -eq 'x') { $from = Join-Path $Kit 'observatory\callouts.exobiology.json' } elseif ($typed) { $from = $typed }
   if ($from) {
-    if (-not (Test-Path -LiteralPath $from -PathType Leaf)) { Say "No file at $from; Nicole's callouts file is left as it was." }
-    elseif (-not (Test-Callouts $from)) { Say "$from is not a callouts file she can read (not JSON); Nicole's callouts file is left as it was." }
+    if (-not (Test-Path -LiteralPath $from -PathType Leaf)) { Say "No file at $from; Z's callouts file is left as it was." }
+    elseif (-not (Test-Callouts $from)) { Say "$from is not a callouts file it can read (not JSON); Z's callouts file is left as it was." }
     elseif ((Test-Path -LiteralPath $co) -and ((Resolve-Path -LiteralPath $from).Path -eq (Resolve-Path -LiteralPath $co).Path)) { Say "That is the file already in use: $co" }
     else { New-Item -ItemType Directory -Force (Split-Path -Parent $co) | Out-Null; Copy-Item -LiteralPath $from -Destination $co -Force; $copied = $true; Say "copied in: $from -> $co" }
   }
-  if ($had -and -not $copied) { Say "Nicole's callouts file stays in use: $co" }
+  if ($had -and -not $copied) { Say "Z's callouts file stays in use: $co" }
   if (-not (Test-Path -LiteralPath $co)) { New-Item -ItemType Directory -Force (Split-Path -Parent $co) | Out-Null; Copy-Item -LiteralPath (Join-Path $Kit 'observatory\callouts.example.json') -Destination $co; Say "A starter callouts file: $co" }
   $cr = $obsp.criteria
   if ($CriteriaFile) { $cr = $CriteriaFile }
@@ -390,6 +390,6 @@ Get-ChildItem -LiteralPath (Join-Path $Rt 'downloads') -Filter *.zip -ErrorActio
 Say 'Installed.'
 if (-not $NoStart) {
   Start-Process -FilePath (Join-Path $Rt 'venv\Scripts\pythonw.exe') -ArgumentList ('"' + (Join-Path $Kit 'app\start.py') + '"') -WorkingDirectory $Kit
-  Say 'Starting the ship''s computer: she greets you in about a minute. Her page: http://127.0.0.1:8765/'
+  Say 'Starting the ship''s computer: it greets you in about a minute. Its page: http://127.0.0.1:8765/'
 }
-Say 'From now on Observatory starts and stops her by itself. Without Observatory: START.bat and STOP.bat.'
+Say 'From now on Observatory starts and stops it by itself. Without Observatory: START.bat and STOP.bat.'

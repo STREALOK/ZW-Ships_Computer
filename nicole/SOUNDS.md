@@ -1,8 +1,8 @@
-<!-- Nicole's sound palette: read by her speak box at every reply (app\nicole_core.py, perform and load_palette).
-Her brain writes what she says; her box uses this palette to add how she says it: every sound, hesitation and stretched
-word you ask for, and with «Her delivery» set to a little or a lot, some of her own. Edit freely: one entry per line,
-in the three sections below. Try each one on her page's Sound lab card, and keep only the ones her voice says well.
-Text between these comment marks never reaches her. -->
+<!-- Z's sound palette: read by its speak box at every reply (app\nicole_core.py, perform and load_palette).
+Its brain writes what it says; its box uses this palette to add how it says it: every sound, hesitation and stretched
+word you ask for, and with «Its delivery» set to a little or a lot, some of its own. Edit freely: one entry per line,
+in the three sections below. Try each one on its page's Sound lab card, and keep only the ones the ship's voice says well.
+Text between these comment marks never reaches it. -->
 ## Hesitations
 - uhmmm
 - hmm

@@ -5,7 +5,7 @@
   --mode gpu|cpu|cpu-full|amd        the voices: Chatterbox on an NVIDIA GPU, Kokoro on the CPU, Chatterbox on the CPU, or Chatterbox on an
                                      AMD RDNA2 card through ROCm (experimental) (the installer sets it)
   --brain-gpu yes|no                 the local brain on the GPU or the CPU (the installer sets it)
-  --brain-build cuda|vulkan|cpu      which llama.cpp build her brain runs: NVIDIA, AMD (through Vulkan) or the processor
+  --brain-build cuda|vulkan|cpu      which llama.cpp build its brain runs: NVIDIA, AMD (through Vulkan) or the processor
 Restart the ship's computer afterwards (STOP.bat, then START.bat). Made by Rook and Claudia, 2026.
 """
 import argparse, json, os, sys

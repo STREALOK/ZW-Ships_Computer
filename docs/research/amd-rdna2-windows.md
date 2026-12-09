@@ -1,4 +1,4 @@
-﻿# Her acted voice and brain on an AMD RX 6900 XT under Windows
+﻿# The ship's acted voice and brain on an AMD RX 6900 XT under Windows
 
 Research report, written 2026-11-30. The card: an RX 6900 XT (RDNA2, Navi 21, LLVM target gfx1030, 16 GB). The systems: Windows 10 or 11. Nothing in the kit was changed for this report, and nothing was run on a real AMD card. Every finding comes from published sources, read on 2026-11-30, and from reading the public source code of the packages the kit pins.
 
@@ -13,10 +13,10 @@ How to read it:
 
 | Part | Recommended route on an RX 6900 XT | Status | Confidence |
 |---|---|---|---|
-| **Her acted voice** (Chatterbox Turbo, PyTorch) | **TheRock's ROCm PyTorch wheels for gfx1030, native Windows**: `torch[device-gfx1030]==2.11.0+rocm10.0.0` and `torchaudio==2.11.0+rocm10.0.0` from `https://stable.repo.amd.com/rocm/whl-next/` (§1c; the wheels are confirmed on the index, the command itself is untested). Reading: Chatterbox should need no code changes, because the card still appears as `"cuda"` (§1d). | partly works: wheels published and CI-tested; not in AMD's official support list; no Chatterbox run on RDNA2 published | medium |
-| Fallback for her acted voice | the processor (being built elsewhere). Not torch-directml, WSL2 or ZLUDA (§2, §3). The official ONNX export on onnxruntime-directml is a research project, not a fallback (§3c). | — | high that those three fail |
-| **Her brain** (llama.cpp) | **`llama-b12600-bin-win-vulkan-x64.zip`** (37.1 MB), same `llama-server` command plus `-fa off` (§4). Expected about 150–180 tokens/s generation (Reading, §4b). | works | high that it runs, medium on speed |
-| **Her plain voice** (Kokoro) | stay on the processor with `onnxruntime==1.32.0`. DirectML fails on Kokoro's ConvTranspose (§5). | — | medium-high |
+| **The ship's acted voice** (Chatterbox Turbo, PyTorch) | **TheRock's ROCm PyTorch wheels for gfx1030, native Windows**: `torch[device-gfx1030]==2.11.0+rocm10.0.0` and `torchaudio==2.11.0+rocm10.0.0` from `https://stable.repo.amd.com/rocm/whl-next/` (§1c; the wheels are confirmed on the index, the command itself is untested). Reading: Chatterbox should need no code changes, because the card still appears as `"cuda"` (§1d). | partly works: wheels published and CI-tested; not in AMD's official support list; no Chatterbox run on RDNA2 published | medium |
+| Fallback for the ship's acted voice | the processor (being built elsewhere). Not torch-directml, WSL2 or ZLUDA (§2, §3). The official ONNX export on onnxruntime-directml is a research project, not a fallback (§3c). | — | high that those three fail |
+| **Its brain** (llama.cpp) | **`llama-b12600-bin-win-vulkan-x64.zip`** (37.1 MB), same `llama-server` command plus `-fa off` (§4). Expected about 150–180 tokens/s generation (Reading, §4b). | works | high that it runs, medium on speed |
+| **The ship's plain voice** (Kokoro) | stay on the processor with `onnxruntime==1.32.0`. DirectML fails on Kokoro's ConvTranspose (§5). | — | medium-high |
 | **Detection and free memory** | PCI device ID `VEN_1002` + `DEV_73AF`/`DEV_73BF` from `Win32_VideoController`, size from `HardwareInformation.qwMemorySize`. Free memory = DXGI total − the `\GPU Adapter Memory(<LUID>)\Dedicated Usage` counter (§6). | works without vendor tools | high on detection, medium on the counter |
 
 ```mermaid
@@ -38,14 +38,14 @@ flowchart LR
 **What would confirm it on a real card** (in this order; each step has a pass mark):
 1. **Detection:** `Get-CimInstance Win32_VideoController | Select-Object Name, PNPDeviceID` shows `PCI\VEN_1002&DEV_73AF` or `PCI\VEN_1002&DEV_73BF…&REV_C0`. The sketch in §6d reports about 16 GiB from `qwMemorySize`.
 2. **PyTorch:** in a fresh Python 3.12 venv, the install command in §1c, then `python -c "import torch; print(torch.__version__, torch.version.hip, torch.cuda.is_available(), torch.cuda.get_device_name(0), torch.cuda.mem_get_info())"`. Pass: `True`, the Radeon's name, and about 16 GB total.
-3. **Her acted voice:** `ChatterboxTurboTTS.from_local(<models\chatterbox-turbo>, device="cuda")`, then `prepare_conditionals` on one reference clip and `generate` on three lines.
+3. **The ship's acted voice:** `ChatterboxTurboTTS.from_local(<models\chatterbox-turbo>, device="cuda")`, then `prepare_conditionals` on one reference clip and `generate` on three lines.
    - Pass: clean audio, no clicks or noise from the STFT/iSTFT steps, and faster than the same lines on the processor. Record the seconds per second of audio.
    - If convolutions fail or crawl: set `MIOPEN_GEMM_ENFORCE_BACKEND=1`, then try `MIOPEN_FIND_MODE=2` (§1e, §1d).
-4. **Memory:** while she speaks, compare `torch.cuda.mem_get_info()` with the `Dedicated Usage` counter and Task Manager's dedicated GPU memory. Pass: the counter tracks Task Manager, so the kit's 700 MB / 3,500 MB rules can use it.
-5. **Her brain:** unzip the Vulkan build.
+4. **Memory:** while it speaks, compare `torch.cuda.mem_get_info()` with the `Dedicated Usage` counter and Task Manager's dedicated GPU memory. Pass: the counter tracks Task Manager, so the kit's 700 MB / 3,500 MB rules can use it.
+5. **Its brain:** unzip the Vulkan build.
    - `llama-server --list-devices` lists `Vulkan0` as the Radeon.
    - `llama-bench -m Dolphin3.0-Llama3.2-3B-Q4_K_M.gguf -ngl 99 -fa 0` gives generation well above 100 t/s.
-6. **Both at once:** the brain on Vulkan and her acted voice on ROCm at the same time for a few minutes. Pass: no device-lost errors, and free memory stays above the kit's thresholds.
+6. **Both at once:** the brain on Vulkan and the ship's acted voice on ROCm at the same time for a few minutes. Pass: no device-lost errors, and free memory stays above the kit's thresholds.
 
 ---
 
@@ -239,7 +239,7 @@ The source of chatterbox-tts 0.1.7 was read from the PyPI wheel (uploaded 2026-0
 
 ---
 
-## 4. llama.cpp (her brain) on this card
+## 4. llama.cpp (its brain) on this card
 
 **Answer: use the Windows Vulkan build.** Keep the same `llama-server` command and add `-fa off`. A Windows ROCm build exists and includes gfx1030, but it is seven times the download for no clear gain in generation speed. Confidence: high that the Vulkan build runs on this card; medium on the speed estimate.
 
@@ -291,7 +291,7 @@ Measured numbers, llama-bench, prompt processing (pp512) / generation (tg128), i
 - **Reading — room on the card:**
   - A 3B Q4_K_M model is about 2 GB.
   - Its KV cache at 4,096 tokens is about 0.5 GB (28 layers × 8 KV heads × 128 × 2 × 2 bytes × 4,096).
-  - So the brain and her acted voice should fit together in 16 GB.
+  - So the brain and the ship's acted voice should fit together in 16 GB.
   - Running a Vulkan program and a ROCm program on one card at once is untested here.
 
 ### 4d. Answer
@@ -301,9 +301,9 @@ Measured numbers, llama-bench, prompt processing (pp512) / generation (tg128), i
 
 ---
 
-## 5. Kokoro (her plain voice) through onnxruntime-directml
+## 5. Kokoro (the ship's plain voice) through onnxruntime-directml
 
-**Answer: not as-is.** Every report found of the stock Kokoro model on DirectML fails at a ConvTranspose node or falls back to the processor, on AMD and NVIDIA cards alike. No one has published Kokoro's speed on DirectML on an AMD card. Keep her plain voice on the processor. Confidence: medium-high that the stock `kokoro-v1.0.onnx` fails; low on speed, since nothing was measured.
+**Answer: not as-is.** Every report found of the stock Kokoro model on DirectML fails at a ConvTranspose node or falls back to the processor, on AMD and NVIDIA cards alike. No one has published Kokoro's speed on DirectML on an AMD card. Keep the ship's plain voice on the processor. Confidence: medium-high that the stock `kokoro-v1.0.onnx` fails; low on speed, since nothing was measured.
 
 ### 5a. What the packages allow
 
@@ -446,4 +446,4 @@ def used_bytes_by_instance():
   - `gpu_now()` (lines 559–565) reads `nvidia-smi`; section 6c gives a vendor-neutral replacement.
   - The voice loader's `torch.cuda.is_available()` check (line 1129) and its `"cuda"` device strings (lines 1134, 1201–1204) would work unchanged on a ROCm build.
   - The out-of-memory handler (line 1305) matches the text "out of memory". **Reading:** ROCm's errors read "HIP out of memory…", so that still matches; check it on the card.
-- **README lines 32 and 134, and the page text at `app/ships_computer.py` lines 601 and 872,** say her acted voice needs an NVIDIA card.
+- **README lines 32 and 134, and the page text at `app/ships_computer.py` lines 601 and 872,** say the ship's acted voice needs an NVIDIA card.

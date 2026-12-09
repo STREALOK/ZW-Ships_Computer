@@ -8,23 +8,23 @@ Everything runs on this PC and listens on 127.0.0.1 only.
   POST /say         {"text": "...", "voice": optional}                                    no chime
   POST /chat        {"message": "..."}                       the brain answers, the voice speaks the answer
   POST /skip        stops the line being spoken
-  POST /request     {"request": "...", "from": "a chat"}   she says it in her own words, under the notice rules
-  POST /pause, /resume   hold her voice at the very point, then carry on      POST /say_rest {"id": n}   the rest of a stopped line
-  GET  /clip/<id>.wav    her line again, for the page's ▶ (memory only)     GET/POST /page   the page's choices (Keep on disk: all)
+  POST /request     {"request": "...", "from": "a chat"}   it says it in its own words, under the notice rules
+  POST /pause, /resume   hold the ship’s voice at the very point, then carry on      POST /say_rest {"id": n}   the rest of a stopped line
+  GET  /clip/<id>.wav    its line again, for the page's ▶ (memory only)     GET/POST /page   the page's choices (Keep on disk: all)
   GET  /palette, POST /lab, /lab/try   the Sound lab (the voice-play opt-in)
-  GET  /budget      her prompt budget: her core, each module's cost and mode, the cap
+  GET  /budget      its prompt budget: its core, each module's cost and mode, the cap
   GET/POST /guests  the guest voices and their state: new, approved or blocked (the guest-voices opt-in)
 A frame on /announce or /request ({"frame": {"chat", "app", "model", "task", "request", "play", "guest"}}) is said before
-the message in her plain voice, then a mini-chime; any play comes after the play marker.
-The watchdog: when the graphics card is full (under 450 MB free) for 3 s while her acted voice has a line on it, she
-switches to her full voice on the processor (slower, every sound tag kept) with her CPU sound first, and comes back
-after 10 s with room; her page's banner is purple on the card and orange on the processor. A PC without an NVIDIA card
+the message in the ship’s plain voice, then a mini-chime; any play comes after the play marker.
+The watchdog: when the graphics card is full (under 450 MB free) for 3 s while the ship’s acted voice has a line on it, it
+switches to its full voice on the processor (slower, every sound tag kept) with its CPU sound first, and comes back
+after 10 s with room; its page's banner is purple on the card and orange on the processor. A PC without an NVIDIA card
 speaks with Kokoro's Nicole, and the banner is orange from the start.
-  GET  /diag        how she's doing, in plain words and numbers      GET /diag/report   the same, to copy and send
+  GET  /diag        how it's doing, in plain words and numbers      GET /diag/report   the same, to copy and send
   GET  /activity    the last 20 lines and where each one is
-  GET  /config      her settings    POST /config {"set": {...}}   checked, saved to config\\computer.json, live at once
+  GET  /config      its settings    POST /config {"set": {...}}   checked, saved to config\\computer.json, live at once
   POST /control     {"action": "park", "wake", "brain_sleep", "brain_wake", "brain_restart", "cache_clear", "test_line", "test_alarm",
-                    "voice_cpu", "voice_gpu" (her voice to the processor and back) or "test_cpu_sound"}
+                    "voice_cpu", "voice_gpu" (the ship’s voice to the processor and back) or "test_cpu_sound"}
   POST /quit        stops the ship's computer and the brain it started
 Guards: a Host other than 127.0.0.1 or localhost is refused, a request sent by another web site (its Origin) is
 refused, and a POST must be application/json. The logs keep timings, voice ids and lengths, never the text.
@@ -42,7 +42,7 @@ import argparse, collections, ctypes, datetime, glob, hashlib, http.server, iter
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import nicole_core as core   # her brain helpers, the text side: app\\nicole_core.py
+import nicole_core as core   # its brain helpers, the text side: app\\nicole_core.py
 os.environ.update(HF_HUB_DISABLE_TELEMETRY="1", HF_HUB_OFFLINE="1", DO_NOT_TRACK="1")
 MODELS = os.path.join(ROOT, "models")
 KMODEL = os.path.join(MODELS, "kokoro", "kokoro-v1.0.onnx")
@@ -61,25 +61,25 @@ SPOKEN = collections.deque(maxlen=30)    # the last lines' ends: id, ts, voice, 
 CACHE_DIR = os.path.join(ROOT, "cache")  # every acted sentence saved; a repeat plays the file
 CACHE_CAP_MB = 500
 STALE_S = 300                            # a notice that waited longer than this is dropped, not played late
-STATS = {"recent": collections.deque(maxlen=12), "cpu_voice": "asleep", "cpu_load_s": None, "gpu": {}, "ram": {}, "verdict": "starting", "plain": "Nicole is starting.",
+STATS = {"recent": collections.deque(maxlen=12), "cpu_voice": "asleep", "cpu_load_s": None, "gpu": {}, "ram": {}, "verdict": "starting", "plain": "Z is starting.",
          "minimum": "", "best_s": None, "best_free_mb": None, "warned_at": 0.0, "errors": collections.deque(maxlen=20),
          "cache_hits": 0, "cache_saves": 0, "dropped": 0, "started": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
          "voice_state": "awake", "last_park_s": None, "last_wake_s": None, "parked_at": None,
          "brain_state": "unknown", "last_brain_wake_s": None, "brain_slept_at": None}
 ACTIVITY = collections.OrderedDict()     # the last 40 lines and where each one is (the page's Activity list)
 ACT_LOCK, CFG_LOCK = threading.Lock(), threading.Lock()
-HOLD_MAX_S = 300                         # a pause from the page lasts five minutes at most, then she carries on by herself
+HOLD_MAX_S = 300                         # a pause from the page lasts five minutes at most, then it carries on by itself
 COMPUTER_CFG = CFG
-HISTORY_DIR = os.path.join(LOGS, "history")              # «Keep on disk» (off by default): her lines and chat, one file a day
+HISTORY_DIR = os.path.join(LOGS, "history")              # «Keep on disk» (off by default): its lines and chat, one file a day
 PAGE_CFG = os.path.join(ROOT, "config", "page.json")     # the page's own choices, with «Keep on disk: all»
 PAGE_KEYS = ("wh", "mo", "in", "pa", "va", "al", "ca", "o")
-CLIPS = collections.OrderedDict()   # the audio of her last 40 lines, for the ▶ on her page; memory only, never a file
+CLIPS = collections.OrderedDict()   # the audio of its last 40 lines, for the ▶ on its page; memory only, never a file
 LLAMA = os.path.join(ROOT, "runtime", "llama", "llama-server.exe")   # an earlier install's shared folder, still read
 LLAMA_BUILDS = ("cuda", "vulkan", "cpu")   # each llama.cpp build in its own folder, so a switch never overwrites another
 
 
 def llama_exe(cfg=None):
-    """her brain's llama-server: the build config\\install.json names (cuda, vulkan or cpu) in runtime\\llama-<build>, else the
+    """its brain's llama-server: the build config\\install.json names (cuda, vulkan or cpu) in runtime\\llama-<build>, else the
     first build found, else an earlier install's runtime\\llama (selftested)"""
     b = str((cfg or {}).get("brain_build") or "")
     for p in ([os.path.join(ROOT, "runtime", "llama-" + b, "llama-server.exe")] if b in LLAMA_BUILDS else []) + \
@@ -89,7 +89,7 @@ def llama_exe(cfg=None):
     return LLAMA
 GGUF = os.path.join(MODELS, "brain", "Dolphin3.0-Llama3.2-3B-Q4_K_M.gguf")
 PIDF = os.path.join(ROOT, "runtime", "brain.pid")
-BRAIN_PORT = [8081]                     # her local brain's port, from the brain url in config (8081 unless it says otherwise)
+BRAIN_PORT = [8081]                     # its local brain's port, from the brain url in config (8081 unless it says otherwise)
 BRAIN = {"proc": None}                   # the brain this computer started; only that one is ever stopped
 DEFAULTS = {
     "captain": "Commander",
@@ -101,19 +101,19 @@ DEFAULTS = {
     "morning_brief": "08:00",
     "greet_on_start": True,
     "alarm_sound": "warm",
-    "cpu_sound": "bell",        # the sound before a line in her processor voice: bell, or glitch
+    "cpu_sound": "bell",        # the sound before a line in the ship’s processor voice: bell, or glitch
     "frame": "full",
     "guest_level": "asked",     # guests (the opt-in): off, asked (only when a line names one), sometimes, often
-    "guest_volume": 100,        # a guest's loudness, in percent of her own voice: 50, 70, 85 or 100            # the who-said-it frame before a chat's request: full (who, task, request), short (who) or off
-    "idle_park_s": 60,          # her acted voice rests in RAM after this many quiet seconds (0 = never); waking takes about a second
+    "guest_volume": 100,        # a guest's loudness, in percent of the ship’s own voice: 50, 70, 85 or 100            # the who-said-it frame before a chat's request: full (who, task, request), short (who) or off
+    "idle_park_s": 60,          # the ship’s acted voice rests in RAM after this many quiet seconds (0 = never); waking takes about a second
     "brain_idle_s": 300,        # the local brain stops after this many seconds without a chat (0 = never); the next chat wakes it
     "brain_on_start": False,    # true: start.py starts the brain at once, as before; false: it wakes on the first chat
     "cap": 300,
-    "reply_tokens": 150,        # her replies: 100 short, 150 medium, 300 long (a performance gets 1.6 times that)
-    "delivery": "off",          # sounds she adds on her own (the voice-play opt-in): off, a little, a lot
-    "keep_on_disk": "off",      # off (memory only), history (her lines and chat to logs\\history), all (and the page's choices)
-    "optins": {"voice_play": False, "seed_stash": False, "guest_voices": False},   # off unless chosen: at install, by OPT-INS.bat or on her page
-    "persona": ("You are Nicole, the ship's computer: warm, witty, a little cheeky and playful, and fond of {captain}. "
+    "reply_tokens": 150,        # its replies: 100 short, 150 medium, 300 long (a performance gets 1.6 times that)
+    "delivery": "off",          # sounds it adds on its own (the voice-play opt-in): off, a little, a lot
+    "keep_on_disk": "off",      # off (memory only), history (its lines and chat to logs\\history), all (and the page's choices)
+    "optins": {"voice_play": False, "seed_stash": False, "guest_voices": False},   # off unless chosen: at install, by OPT-INS.bat or on its page
+    "persona": ("You are Z, the ship's computer: warm, witty, a little cheeky and playful, and fond of {captain}. "
                 "You speak out loud, so answer in one to three short sentences of plain speech, with no lists, no emoji "
                 "and no markdown. You may use a laugh or a chuckle written as [laugh] or [chuckle] now and then. "
                 "Call the user {captain} or captain."),
@@ -469,7 +469,7 @@ def selftest():
             time.sleep(0.1)
         r = ACTIVITY.get(o["id"], {})
         ok &= r.get("state") == "spoken" and r.get("device") == "cpu" and ("cpu", "One.") in fe.calls and ("cpu", "Two.") in fe.calls
-        ok &= fb.player.played[:1] == [len(cb)] and len(fb.player.played) == 3   # her CPU sound first, then both pieces
+        ok &= fb.player.played[:1] == [len(cb)] and len(fb.player.played) == 3   # its CPU sound first, then both pieces
         fe.release.set()
         ACTIVITY.pop(o["id"], None)
         CLIPS.pop(o["id"], None)
@@ -478,7 +478,7 @@ def selftest():
         CPU_SOUND["kind"] = "glitch"
         ok &= abs(float(abs(fb.cpu_sound()[0]).max()) - 0.35 * float(abs(fb.cpu_glitch[0]).max())) < 1e-6
         CPU_SOUND["kind"], QUIET_NOW["fn"] = "bell", None
-        fe2 = _En()   # the line starts as «gpu», her voice goes to the processor by itself, nothing hangs: no piece is made twice
+        fe2 = _En()   # the line starts as «gpu», the ship’s voice goes to the processor by itself, nothing hangs: no piece is made twice
         fe2.mode, fe2.slow, fe2.start_dev = "cpu", True, "gpu"
         fb.eng = fe2
         o2 = {"source": "test"}
@@ -490,7 +490,7 @@ def selftest():
         ok &= ACTIVITY.get(o2["id"], {}).get("state") == "spoken" and [t for _, t in fe2.calls] == ["Three.", "Four."] and ACTIVITY[o2["id"]].get("device") == "cpu"
         ACTIVITY.pop(o2["id"], None)
         CLIPS.pop(o2["id"], None)
-        ee = Engines.__new__(Engines)   # Kokoro passes a held card lock; a card out-of-memory moves her to the processor
+        ee = Engines.__new__(Engines)   # Kokoro passes a held card lock; a card out-of-memory moves it to the processor
         ee.voices = {"k:x": ("kokoro", "x"), "c:nicole": ("cbox", "nicole")}
         ee.kokoro = type("Ko", (), {"create": lambda self, t, voice, speed, lang: (np.zeros(10, np.float32), 24000)})()
         ee.lock, ee.mode, ee.gpu_inflight_since, ee.conds, ee.moved = threading.Lock(), "gpu", None, {"nicole": None}, []
@@ -576,7 +576,7 @@ def github_token():
         return ""
 
 
-# ---------- how she's doing: monitors, a plain verdict, the minimum, the line cache, a report ----------
+# ---------- how it's doing: monitors, a plain verdict, the minimum, the line cache, a report ----------
 def gpu_now():
     try:
         out = subprocess.run(["nvidia-smi", "--query-gpu=name,utilization.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"],
@@ -628,15 +628,15 @@ def diag_state(gpu, ram, speed, oldest_wait, queued, acted):
         why.append("Windows' memory and pagefile are almost used up")
     because = (" because " + " and ".join(why)) if why else ""
     if not acted:
-        return {"verdict": "plain", "plain": "Nicole is using her plain voice: her acted voice needs an NVIDIA graphics card she can use."}
+        return {"verdict": "plain", "plain": "Z is using the ship’s plain voice: the ship’s acted voice needs an NVIDIA graphics card it can use."}
     if (speed is not None and speed > 10) or oldest_wait > 60:
-        return {"verdict": "stuck", "plain": f"Nicole is stuck{because}: {queued} line(s) waiting, the oldest for {oldest_wait:.0f} s. "
-                "Close a game or some browser tabs to free the graphics card, and she'll catch up."}
+        return {"verdict": "stuck", "plain": f"Z is stuck{because}: {queued} line(s) waiting, the oldest for {oldest_wait:.0f} s. "
+                "Close a game or some browser tabs to free the graphics card, and it'll catch up."}
     if (speed is not None and speed > 4) or why:
         s = f" ({speed:.0f} s per sentence)" if speed else ""
-        return {"verdict": "slow", "plain": f"Nicole is slow{s}{because}. Close or lower a game, or some browser tabs, for her full speed."}
-    s = f" about {speed:.1f} s per sentence" if speed else " waiting for her first line"
-    return {"verdict": "ready", "plain": f"Nicole is ready:{s}."}
+        return {"verdict": "slow", "plain": f"Z is slow{s}{because}. Close or lower a game, or some browser tabs, for its full speed."}
+    s = f" about {speed:.1f} s per sentence" if speed else " waiting for its first line"
+    return {"verdict": "ready", "plain": f"Z is ready:{s}."}
 
 
 def cached_synth(eng, voice, text, whisper=False, temperature=None):
@@ -723,7 +723,7 @@ def act(line_id, **kw):
         while len(ACTIVITY) > 40:
             ACTIVITY.popitem(last=False)
     if kw.get("state") in ("spoken", "skipped", "failed", "dropped"):
-        keep_line(line_id)   # «Keep on disk» (off by default): a finished line goes to her history files too
+        keep_line(line_id)   # «Keep on disk» (off by default): a finished line goes to its history files too
 
 
 def keep_mode():
@@ -737,7 +737,7 @@ def keep_mode():
 
 
 def keep_write(kind, obj, mode=None, folder=None):
-    """one line of her history into <folder>/<kind>-<date>.jsonl when the opt-in says so; None when it is off (selftested)"""
+    """one line of its history into <folder>/<kind>-<date>.jsonl when the opt-in says so; None when it is off (selftested)"""
     mode = mode or keep_mode()
     if mode not in ("history", "all"):
         return None
@@ -786,7 +786,7 @@ def piece(line_id, i, **kw):
 
 
 def clip_keep(line_id, played, cap=40):
-    """her line's audio, its voice pieces joined, kept as a WAV in memory; the oldest falls off past cap (selftested)"""
+    """its line's audio, its voice pieces joined, kept as a WAV in memory; the oldest falls off past cap (selftested)"""
     import io
     import numpy as np
     import soundfile as sf
@@ -803,7 +803,7 @@ def clip_keep(line_id, played, cap=40):
 
 
 def rest_of(line_id):
-    """the words of a line she never finished, from the piece where she stopped, for the page's «rest» button; a whispered
+    """the words of a line it never finished, from the piece where it stopped, for the page's «rest» button; a whispered
     line stays whispered; None when the line is unknown or was said whole (pure; selftested)"""
     with ACT_LOCK:
         rec = ACTIVITY.get(line_id)
@@ -818,14 +818,14 @@ def rest_of(line_id):
 
 
 def paused_now(computer=None, box=None):
-    """true while the page's Pause holds her voice on the speakers (or the one box there is)"""
+    """true while the page's Pause holds the ship’s voice on the speakers (or the one box there is)"""
     b = computer.box if computer is not None else box
     hold = getattr(getattr(b, "player", None), "hold", None)
     return bool(hold is not None and hold.is_set())
 
 
 def now_line(computer=None):
-    """what she is doing right now, in plain words, and any hold-up (selftested)"""
+    """what it is doing right now, in plain words, and any hold-up (selftested)"""
     with ACT_LOCK:
         recs = [dict(r) for r in ACTIVITY.values()]
     now = datetime.datetime.now().astimezone()
@@ -837,9 +837,9 @@ def now_line(computer=None):
             return 0.0
     bits = []
     if STATS.get("voice_state") == "waking":
-        bits.append("waking her voice")
+        bits.append("waking the ship’s voice")
     if STATS.get("brain_state") == "waking":
-        bits.append("waking her brain")
+        bits.append("waking its brain")
     for r in recs:
         if r.get("state") == "speaking":
             bits.append(f"speaking line {r['id']} (\u201c{r.get('preview', '')}\u201d) for {ago(r.get('started')):.0f} s")
@@ -848,7 +848,7 @@ def now_line(computer=None):
         bits.append(f"{len(waiting)} line{'s' if len(waiting) != 1 else ''} waiting, the oldest for {max(ago(r.get('ts')) for r in waiting):.0f} s")
     if bits:
         return "Now: " + "; ".join(bits) + "."
-    rest = [w for k, v, w in (("voice_state", "parked", "her voice is resting"), ("brain_state", "asleep", "her brain is asleep")) if STATS.get(k) == v]
+    rest = [w for k, v, w in (("voice_state", "parked", "the ship’s voice is resting"), ("brain_state", "asleep", "its brain is asleep")) if STATS.get(k) == v]
     if rest:
         return "Now: quiet; " + " and ".join(rest) + ". The next line wakes what it needs."
     return "Now: quiet, and ready."
@@ -865,18 +865,18 @@ def cache_size():
 
 
 def voice_device(st, now, free_mb, active, hung, need_mb):
-    """the rule (29 Nov 2026, «3 seconds for after gpu fully hanging because of vram being too full»): her voice stays on the
-    card («gpu») until the card has been full (under 450 MB free, or no reading) for 3 s straight while she has a line on it;
+    """the rule (29 Nov 2026, «3 seconds for after gpu fully hanging because of vram being too full»): the ship’s voice stays on the
+    card («gpu») until the card has been full (under 450 MB free, or no reading) for 3 s straight while it has a line on it;
     then the processor («cpu») until the card has had need_mb free for 10 s straight with no card call hanging. Returns the
     new state; the caller makes the switch (pure; selftested)"""
     st = dict(st)
-    full = free_mb is None or free_mb < 450   # measured 29 Nov: with the card filled to 198 MB free her own use read 288 to 346 MB
+    full = free_mb is None or free_mb < 450   # measured 29 Nov: with the card filled to 198 MB free its own use read 288 to 346 MB
     if st.get("mode", "gpu") == "gpu":
         if full and active:
             st["full_since"] = now if st.get("full_since") is None else st["full_since"]
             if now - st["full_since"] >= 3.0:
                 st.update(mode="cpu", full_since=None, free_since=None,
-                          reason="the graphics card was full (" + ("no reading" if free_mb is None else f"{free_mb} MB free") + ") for 3 s while she spoke")
+                          reason="the graphics card was full (" + ("no reading" if free_mb is None else f"{free_mb} MB free") + ") for 3 s while it spoke")
         else:
             st["full_since"] = None
     else:
@@ -890,8 +890,8 @@ def voice_device(st, now, free_mb, active, hung, need_mb):
 
 
 def voice_device_now(computer=None):
-    """where her voice lives now, for the banner on her page: «gpu» or «cpu», the reason and the card reading. A PC without
-    her acted voice on a graphics card (a CPU install, no NVIDIA card, or an acted voice that did not load) is «cpu» from the
+    """where the ship’s voice lives now, for the banner on its page: «gpu» or «cpu», the reason and the card reading. A PC without
+    the ship’s acted voice on a graphics card (a CPU install, no NVIDIA card, or an acted voice that did not load) is «cpu» from the
     start and says why (cpu_only), so «no reading» is never counted as a full card there; {} with no engines (selftested)"""
     eng = getattr(computer, "eng", None)
     if eng is None:
@@ -899,8 +899,8 @@ def voice_device_now(computer=None):
     if getattr(eng, "cbox", None) is None:
         g = STATS.get("gpu") or {}
         why = ("this is a CPU install" if getattr(eng, "cpu_install", False)
-               else "this PC has no NVIDIA graphics card her acted voice can use" if g.get("error") or not g.get("vram_total_mb")
-               else "her acted voice did not load on the graphics card")
+               else "this PC has no NVIDIA graphics card the ship’s acted voice can use" if g.get("error") or not g.get("vram_total_mb")
+               else "the ship’s acted voice did not load on the graphics card")
         return {"mode": "cpu", "cpu_only": True, "acted": False, "by_design": bool(getattr(eng, "cpu_install", False)), "reason": why,
                 "free_mb": g.get("vram_free_mb"), "total_mb": g.get("vram_total_mb"), "full_for": 0}
     v = eng.vstate
@@ -1012,7 +1012,7 @@ def brain_local(cfg):
 
 
 def brain_port(cfg):
-    """the local brain's port, read from its url in config (a PC with something else on 8081 moves her there); 8081 by default"""
+    """the local brain's port, read from its url in config (a PC with something else on 8081 moves it there); 8081 by default"""
     m = re.match(r"^https?://(?:127\.0\.0\.1|localhost):(\d{2,5})/", str((cfg.get("brain") or {}).get("url") or ""))
     return int(m.group(1)) if m and 1024 <= int(m.group(1)) <= 65535 else 8081
 
@@ -1096,19 +1096,19 @@ def control(action, computer):
     eng, cfg = computer.eng, computer.cfg
     if action == "park":
         took = eng.park()
-        return {"done": "her voice is resting" if took is not None else "her voice was already resting, or has no graphics card", "took_s": took}
+        return {"done": "the ship’s voice is resting" if took is not None else "the ship’s voice was already resting, or has no graphics card", "took_s": took}
     if action == "wake":
         if eng.cbox is not None and eng.mode == "cpu":
-            return {"done": "her voice is on the processor now: she goes back to the graphics card when it has room, or with Back to the graphics card"}
+            return {"done": "the ship’s voice is on the processor now: it goes back to the graphics card when it has room, or with Back to the graphics card"}
         took = eng.wake()
-        eng.last_acted = time.time()   # the monitor then gives her the full rest timer before resting her again
-        return {"done": "her voice is awake" if took is not None else "her voice was already awake", "took_s": took}
+        eng.last_acted = time.time()   # the monitor then gives it the full rest timer before resting it again
+        return {"done": "the ship’s voice is awake" if took is not None else "the ship’s voice was already awake", "took_s": took}
     if action in ("brain_sleep", "brain_wake", "brain_restart") and not brain_local(cfg):
-        return {"done": f"her brain is {STATS.get('brain_state')}: nothing to sleep or wake on this PC"}
+        return {"done": f"its brain is {STATS.get('brain_state')}: nothing to sleep or wake on this PC"}
     if action == "brain_sleep":
         if brain_sleep():
-            return {"done": "her brain is asleep"}
-        return {"done": "her brain was started by something else, so it is left alone" if brain_up() else "her brain was already asleep"}
+            return {"done": "its brain is asleep"}
+        return {"done": "its brain was started by something else, so it is left alone" if brain_up() else "its brain was already asleep"}
     if action in ("brain_wake", "brain_restart"):
         if action == "brain_restart":
             brain_sleep()
@@ -1116,7 +1116,7 @@ def control(action, computer):
         computer.last_chat = time.time()
         took = brain_wake(cfg)
         where = "the graphics card" if cfg.get("brain_gpu") else "the processor"
-        return {"done": f"her brain is awake, on {where}" if took is not None else "her brain did not wake: see logs\\brain.log", "took_s": took}
+        return {"done": f"its brain is awake, on {where}" if took is not None else "its brain did not wake: see logs\\brain.log", "took_s": took}
     if action == "cache_clear":
         n = 0
         for f in glob.glob(os.path.join(CACHE_DIR, "*.wav")):
@@ -1125,21 +1125,21 @@ def control(action, computer):
             except OSError:
                 pass
         return {"done": f"cleared {n} saved line{'s' if n != 1 else ''} from the cache"}
-    if action in ("voice_cpu", "voice_gpu"):   # her page's buttons: her voice to the processor and back, by hand
+    if action in ("voice_cpu", "voice_gpu"):   # its page's buttons: the ship’s voice to the processor and back, by hand
         if eng.cbox is None or getattr(eng, "cpu_only", False):
-            return {"done": "her voice is on the processor already: this PC has no graphics-card voice to move"}
+            return {"done": "the ship’s voice is on the processor already: this PC has no graphics-card voice to move"}
         if action == "voice_cpu":
             eng.vstate["manual"] = True
-            eng.go_cpu("you moved her voice to the processor from her page")
-            return {"done": "her voice is on the processor until you move it back"}
+            eng.go_cpu("you moved the ship’s voice to the processor from its page")
+            return {"done": "the ship’s voice is on the processor until you move it back"}
         if eng.gpu_inflight_since is not None:
-            return {"done": "a line on the graphics card is still hanging: she stays on the processor until the card lets it go"}
+            return {"done": "a line on the graphics card is still hanging: it stays on the processor until the card lets it go"}
         eng.vstate["manual"] = False
-        eng.go_gpu("you moved her voice back to the graphics card from her page")
-        return {"done": "her voice is on the graphics card again (the watchdog still moves her if the card fills)"}
+        eng.go_gpu("you moved the ship’s voice back to the graphics card from its page")
+        return {"done": "the ship’s voice is on the graphics card again (the watchdog still moves it if the card fills)"}
     if action == "test_cpu_sound":
-        threading.Thread(target=computer.box.player.play, args=computer.box.cpu_sound(), kwargs={"skip": threading.Event()}, daemon=True).start()   # her own player, its own skip
-        return {"done": "played her CPU sound: " + CPU_SOUND["kind"]}
+        threading.Thread(target=computer.box.player.play, args=computer.box.cpu_sound(), kwargs={"skip": threading.Event()}, daemon=True).start()   # its own player, its own skip
+        return {"done": "played its CPU sound: " + CPU_SOUND["kind"]}
     if action in ("test_line", "test_alarm"):
         opts = {"source": "test", "alarm": "default" if action == "test_alarm" else ""}
         text = ("Test alarm. This is how I sound when something big turns up." if action == "test_alarm"
@@ -1154,8 +1154,8 @@ class Engines:
     def __init__(self, cpu=False, cpu_full=False, fallback_cpu=False):
         self.voices, self.info, self.kokoro, self.cbox, self.conds = {}, {}, None, None, {}
         self.lock = threading.Lock()
-        self.cpu_install, self.cbox_refs = cpu and not cpu_full, {}   # a plain CPU install has no acted voice; the refs: her processor copy prepares the same voices
-        self.cpu_only = False   # her acted voice on the processor by design (cpu-full: a PC without an NVIDIA card)
+        self.cpu_install, self.cbox_refs = cpu and not cpu_full, {}   # a plain CPU install has no acted voice; the refs: its processor copy prepares the same voices
+        self.cpu_only = False   # the ship’s acted voice on the processor by design (cpu-full: a PC without an NVIDIA card)
         if not cpu or cpu_full:
             try:
                 import numpy as np
@@ -1165,11 +1165,11 @@ class Engines:
                     raise RuntimeError("no CUDA GPU")
                 from chatterbox.tts_turbo import ChatterboxTurboTTS
                 t0 = time.perf_counter()
-                if cpu_full or not cuda:   # her full acted voice on the processor, by design: no card to read
+                if cpu_full or not cuda:   # its full acted voice on the processor, by design: no card to read
                     start_dev = "cpu"
                 else:
                     r0 = gpu_now()
-                    start_dev = "cuda" if (r0.get("vram_free_mb") or 0) >= 3500 else "cpu"   # a full card at start: she starts on the processor
+                    start_dev = "cuda" if (r0.get("vram_free_mb") or 0) >= 3500 else "cpu"   # a full card at start: it starts on the processor
                 self.cbox = ChatterboxTurboTTS.from_local(CMODEL, device=start_dev)
                 _norm = self.cbox.norm_loudness   # numpy 2 returns float64 here; back to float32, loudness kept
                 self.cbox.norm_loudness = lambda wav, sr, target_lufs=-27: np.asarray(_norm(wav, sr, target_lufs), dtype=np.float32)
@@ -1184,7 +1184,7 @@ class Engines:
                     self.cpu_only = True
                     self.fell_back = bool(fallback_cpu and not cuda)   # the AMD card did not answer: the processor instead
                     STATS.update(voice_state="on the processor: the AMD card did not answer" if self.fell_back else "on the processor, by design")
-                elif start_dev == "cpu":   # held in RAM like a resting voice; she wakes onto the card once it has room
+                elif start_dev == "cpu":   # held in RAM like a resting voice; it wakes onto the card once it has room
                     self.parked, self.start_on_cpu = True, True
                     STATS.update(voice_state="parked", parked_at=now_iso())
             except Exception as e:
@@ -1204,14 +1204,14 @@ class Engines:
         self.vstate = {"mode": "gpu", "full_since": None, "free_since": None, "switched_at": None, "reason": "", "free_mb": None, "total_mb": None}
         if getattr(self, "start_on_cpu", False):
             self.mode = "cpu"
-            self.vstate.update(mode="cpu", switched_at=now_iso(), reason="the graphics card was full when she started")
-        if self.cpu_only:   # the loaded voice IS her processor voice: no second copy, never a switch to a card
+            self.vstate.update(mode="cpu", switched_at=now_iso(), reason="the graphics card was full when it started")
+        if self.cpu_only:   # the loaded voice IS the ship’s processor voice: no second copy, never a switch to a card
             self.mode, self.cpu_cbox, self.cpu_conds, self.cpu_used_at = "cpu", self.cbox, dict(self.conds), time.time()
-            self.vstate.update(mode="cpu", switched_at=now_iso(), reason=("the AMD card did not answer PyTorch, so her acted voice runs on the processor"
-                                                                          if getattr(self, "fell_back", False) else "this PC runs her acted voice on the processor, by design"))
+            self.vstate.update(mode="cpu", switched_at=now_iso(), reason=("the AMD card did not answer PyTorch, so the ship’s acted voice runs on the processor"
+                                                                          if getattr(self, "fell_back", False) else "this PC runs the ship’s acted voice on the processor, by design"))
             STATS["cpu_voice"] = "awake"
         for v in ("c:nicole", "k:af_nicole"):
-            if v in self.voices and not (v.startswith("c:") and self.mode == "cpu"):   # on the processor at start: that copy loads with her first line
+            if v in self.voices and not (v.startswith("c:") and self.mode == "cpu"):   # on the processor at start: that copy loads with its first line
                 self.synth(v, "Ready.")   # the first line is slow; pay for it here
 
     def pick(self, wanted, fallback):
@@ -1221,7 +1221,7 @@ class Engines:
         return next(iter(self.voices), None)
 
     def park(self):
-        """her acted voice rests in RAM: t3, s3gen, ve and every voice's conditionals move off the card and the card's cache
+        """the ship’s acted voice rests in RAM: t3, s3gen, ve and every voice's conditionals move off the card and the card's cache
         is emptied; the weights stay in this process, so waking is a copy back to the card, not a reload from disk"""
         if self.cbox is None or getattr(self, "parked", False):
             return None
@@ -1255,13 +1255,13 @@ class Engines:
         return took
 
     def device_for(self, voice):
-        """«gpu» or «cpu» for her acted voice, "" for any other voice"""
+        """«gpu» or «cpu» for the ship’s acted voice, "" for any other voice"""
         kind = self.voices.get(voice, ("",))[0]
         return ("cpu" if self.mode == "cpu" else "gpu") if kind == "cbox" else ""
 
     def cpu_load(self):
-        """her full voice on the processor, loaded the first time she needs it and asleep otherwise, so the processor's memory
-        stays free while nothing needs her there"""
+        """its full voice on the processor, loaded the first time it needs it and asleep otherwise, so the processor's memory
+        stays free while nothing needs it there"""
         with self.cpu_lock:
             if self.cpu_cbox is not None:
                 return
@@ -1291,12 +1291,12 @@ class Engines:
         STATS["cpu_voice"] = "asleep"
 
     def synth_cpu(self, h, text, temperature=None):
-        """one piece in her full voice on the processor; its own lock, so a hung card call never blocks it"""
+        """one piece in its full voice on the processor; its own lock, so a hung card call never blocks it"""
         import numpy as np
         for _ in range(2):
             self.cpu_load()
             with self.cpu_lock:
-                if self.cpu_cbox is None:   # put back to sleep between the load and this lock: load her again
+                if self.cpu_cbox is None:   # put back to sleep between the load and this lock: load it again
                     continue
                 self.cpu_used_at = time.time()
                 if h not in self.cpu_conds:
@@ -1305,7 +1305,7 @@ class Engines:
                 self.cpu_cbox.conds = self.cpu_conds[h]
                 wav = self.cpu_cbox.generate(text, temperature=temperature) if temperature else self.cpu_cbox.generate(text)
                 return np.asarray(wav.squeeze().detach().cpu().numpy(), dtype=np.float32), self.cpu_cbox.sr
-        raise RuntimeError("her processor voice went back to sleep twice while waking")
+        raise RuntimeError("the ship’s processor voice went back to sleep twice while waking")
 
     def go_cpu(self, reason):
         """the switch to the processor: every acted line there from now; the card copy parks once the card lets go of it"""
@@ -1327,15 +1327,15 @@ class Engines:
         kind, h = self.voices[voice]
         if kind == "cbox":
             self.last_acted = time.time()
-            if self.mode == "cpu":   # the watchdog moved her voice to the processor
+            if self.mode == "cpu":   # the watchdog moved the ship’s voice to the processor
                 return self.synth_cpu(h, ("[whispering] " if whisper else "") + text, temperature)
             if getattr(self, "parked", False):
                 r = gpu_now()
-                if r.get("vram_free_mb") is None or r["vram_free_mb"] < 3500:   # no room to wake her on the card: the processor, not a hang
-                    self.go_cpu(f"no room on the graphics card to wake her voice ({r.get('vram_free_mb', 'no reading')} MB free)")
+                if r.get("vram_free_mb") is None or r["vram_free_mb"] < 3500:   # no room to wake it on the card: the processor, not a hang
+                    self.go_cpu(f"no room on the graphics card to wake the ship’s voice ({r.get('vram_free_mb', 'no reading')} MB free)")
                     return self.synth_cpu(h, ("[whispering] " if whisper else "") + text, temperature)
                 self.wake()
-        if kind != "cbox":   # Kokoro: never behind the card's lock, so a hung card call cannot hold up her plain voice
+        if kind != "cbox":   # Kokoro: never behind the card's lock, so a hung card call cannot hold up the ship’s plain voice
             t = untag(text)
             if not t:
                 return np.zeros(2400, np.float32), 24000
@@ -1357,7 +1357,7 @@ class Engines:
             if oom is None:
                 return np.asarray(wav.squeeze().detach().cpu().numpy(), dtype=np.float32), self.cbox.sr
         empty_card()   # the card ran out of memory mid-line: this piece, and the next ones, on the processor
-        self.go_cpu("the graphics card ran out of memory for her voice")
+        self.go_cpu("the graphics card ran out of memory for the ship’s voice")
         return self.synth_cpu(h, line, temperature)
 
 
@@ -1369,8 +1369,8 @@ GATE_WAIT_S = HOLD_MAX_S + 60    # never stuck: a gate held longer than a pause 
 
 def play_gate(name):
     """the (line, piece) gates of one output. A line holds the line gate from its first sound to its last, so two lines never
-    interleave; every sound holds the piece gate while it plays, so no two sounds overlap. So her lines never
-    interleave and her sounds never overlap (29 Nov 2026) (selftested)"""
+    interleave; every sound holds the piece gate while it plays, so no two sounds overlap. So its lines never
+    interleave and its sounds never overlap (29 Nov 2026) (selftested)"""
     return PLAY_GATES.setdefault(str(name), (threading.Lock(), threading.Lock()))
 
 
@@ -1417,13 +1417,13 @@ class Player:
     def __init__(self, gate="speakers"):
         import sounddevice as sd
         self.sd, self.skip = sd, threading.Event()
-        self.hold, self.hold_at = threading.Event(), 0.0   # the page's Pause: she waits at the very point, and carries on from it
+        self.hold, self.hold_at = threading.Event(), 0.0   # the page's Pause: it waits at the very point, and carries on from it
         self.gate = gate   # one voice at a time: every player on the speakers shares their gates
         self.line_gate, self.piece_gate = play_gate(gate)
 
     def play(self, samples, sr, ceiling=0.707, skip=None, gain=1.0):
         """one sound, through this output's piece gate: it waits while another sound plays, never over it; a sound with its
-        own skip (her warning, a test) is never cut by a line's Skip; gain (the guest volume) comes after the ceiling"""
+        own skip (its warning, a test) is never cut by a line's Skip; gain (the guest volume) comes after the ceiling"""
         import numpy as np
         skip = skip if skip is not None else self.skip
         peak = float(np.max(np.abs(samples))) if len(samples) else 0.0
@@ -1438,9 +1438,9 @@ class Player:
                 for i in range(0, len(samples), step):
                     if skip.is_set():
                         return
-                    while self.hold.is_set() and not skip.is_set():   # paused from the page: silence, and her place kept
+                    while self.hold.is_set() and not skip.is_set():   # paused from the page: silence, and its place kept
                         if time.time() - self.hold_at > HOLD_MAX_S:
-                            self.hold.clear()   # never stuck: after five minutes she carries on by herself
+                            self.hold.clear()   # never stuck: after five minutes it carries on by itself
                             break
                         st.write(np.zeros((step, 1), np.float32))
                     if skip.is_set():
@@ -1499,7 +1499,7 @@ def make_alarm(kind="bells", sr=24000):
 
 
 def make_cpu_bell(sr=24000, quiet=False):
-    """the CPU bell, before a line in her processor voice, made softer (29 Nov 2026): a gentle 25 ms swell instead of a strike,
+    """the CPU bell, before a line in the ship’s processor voice, made softer (29 Nov 2026): a gentle 25 ms swell instead of a strike,
     the bright overtones gone, about two thirds as loud; in quiet hours one low bell at a third of that; our own synthesis"""
     import numpy as np
     def bell(f, d, amp):
@@ -1533,7 +1533,7 @@ def make_cpu_glitch(sr=24000):
 
 
 CPU_SOUND = {"kind": "bell"}
-QUIET_NOW = {"fn": None}   # the computer's quiet_now, set when it starts: her CPU sound is quieter in quiet hours
+QUIET_NOW = {"fn": None}   # the computer's quiet_now, set when it starts: its CPU sound is quieter in quiet hours
 
 
 FRAME_MODE = {"mode": "full"}
@@ -1577,7 +1577,7 @@ def make_mini_chime(sr=24000):
 
 
 def make_play_marker(sr=24000):
-    """the play marker: a light two-note rise, then her plain voice says «Play»"""
+    """the play marker: a light two-note rise, then the ship’s plain voice says «Play»"""
     import numpy as np
     def tone(f, d):
         t = np.arange(int(sr * d)) / sr
@@ -1586,7 +1586,7 @@ def make_play_marker(sr=24000):
 
 
 def make_test_chime(sr=24000):
-    """the test chime: three quick rising notes, so a test is never taken for her real work"""
+    """the test chime: three quick rising notes, so a test is never taken for its real work"""
     import numpy as np
     def tone(f, d):
         t = np.arange(int(sr * d)) / sr
@@ -1620,16 +1620,16 @@ def guests_save(g):
     os.replace(GUESTS_FILE + ".new", GUESTS_FILE)
 
 
-GUEST_LEVELS = ("off", "asked", "sometimes", "often")   # how often a guest joins her play (the guest-voices opt-in)
+GUEST_LEVELS = ("off", "asked", "sometimes", "often")   # how often a guest joins its play (the guest-voices opt-in)
 GUEST_CHANCE = {"off": 0.0, "asked": 0.0, "sometimes": 0.2, "often": 0.5}
-GUEST_VOLUMES = (50, 70, 85, 100)                         # and how loud, in percent of her own voice
+GUEST_VOLUMES = (50, 70, 85, 100)                         # and how loud, in percent of the ship’s own voice
 GUEST_CFG = {"level": "asked", "volume": 100}             # computer.json guest_level and guest_volume
 
 
 def guest_choose(named, guests, voices, level, quiet, roll, pick=0.0):
-    """which guest plays a play section, or None (then she plays it herself) (pure; selftested). Off: never a guest.
+    """which guest plays a play section, or None (then it plays it itself) (pure; selftested). Off: never a guest.
     A guest a chat names plays by the rules (never a blocked one, never a new one in quiet hours), at every level but off.
-    «Now and then» and «often» let her add a guest herself to about one play in five, or one in two: only one you approved,
+    «Now and then» and «often» let it add a guest itself to about one play in five, or one in two: only one you approved,
     never a new one. roll and pick are two numbers in [0, 1): the chance, and which approved guest."""
     if level not in GUEST_LEVELS or level == "off":
         return None
@@ -1644,7 +1644,7 @@ def guest_choose(named, guests, voices, level, quiet, roll, pick=0.0):
 
 
 def guest_pick(voice, voices, chat=""):
-    """the guest for a play section, or None (then she plays it herself), by the guest level; a first use is listed as
+    """the guest for a play section, or None (then it plays it itself), by the guest level; a first use is listed as
     «new» until you approve or block it"""
     import random
     g = guests_load()
@@ -1664,13 +1664,13 @@ class Box:
     def __init__(self, eng, cap, log_path):
         self.eng, self.cap, self.log_path = eng, cap, log_path
         self.player, self.chime, self.q, self.busy = Player(gate="speakers"), make_chime(), queue.Queue(), False
-        self.cpu_bell, self.cpu_glitch = make_cpu_bell(), make_cpu_glitch()   # the sound before a line in her processor voice
+        self.cpu_bell, self.cpu_glitch = make_cpu_bell(), make_cpu_glitch()   # the sound before a line in the ship’s processor voice
         self.cpu_bell_quiet = make_cpu_bell(quiet=True)   # one low, soft bell in quiet hours
         self._line_held, self._pending = False, False   # the worker's own state, so a failed line lets go of everything it held
         threading.Thread(target=self.worker, daemon=True).start()
 
     def cpu_sound(self):
-        """the sound before a line in her processor voice: your pick of the bell or the glitch, quieter in quiet hours"""
+        """the sound before a line in the ship’s processor voice: your pick of the bell or the glitch, quieter in quiet hours"""
         quiet = bool(QUIET_NOW["fn"] and QUIET_NOW["fn"]())
         if CPU_SOUND["kind"] == "glitch":
             return (self.cpu_glitch[0] * (0.35 if quiet else 1.0), self.cpu_glitch[1])
@@ -1689,7 +1689,7 @@ class Box:
 
     def worker(self):
         """the queue's one worker: every line through _worker_loop. An error that escapes a line lets go of the line gate, clears
-        busy and marks the item done, so she never stays mute and nothing waits on her for ever"""
+        busy and marks the item done, so it never stays mute and nothing waits on it for ever"""
         while True:
             try:
                 self._worker_loop()
@@ -1731,7 +1731,7 @@ class Box:
                 parts = [t for t, _ in head] + parts + (["Play."] + play if play else [])
                 roles = [r for _, r in head] + roles + (["sound:play"] + ["acted"] * len(play) if play else [])
                 gv = guest_pick(fr.get("guest"), self.eng.voices, fr.get("chat")) if play else None
-                if gv:   # a guest voice in play: its lines, then its name said by the guest and by her
+                if gv:   # a guest voice in play: its lines, then its name said by the guest and by it
                     name = gv.split(":", 1)[-1].replace("_", " ")
                     n = len(play)
                     roles = roles[:-n] + ["guest:" + gv] * n
@@ -1741,9 +1741,9 @@ class Box:
             played = []
             rec = {"ts": datetime.datetime.now().astimezone().isoformat(timespec="seconds"), "voice": voice,
                    "chars": len(text), "sentences": len(parts), "whisper": whisper, "synth_ms": [], "id": opts.get("id")}
-            rec.update({k: opts[k] for k in ("ran_long", "tokens") if k in opts})   # her brain's run, never her words
+            rec.update({k: opts[k] for k in ("ran_long", "tokens") if k in opts})   # its brain's run, never its words
 
-            line_dev = self.eng.device_for(voice)   # «gpu», «cpu» or "" (not her acted voice): the watchdog's
+            line_dev = self.eng.device_for(voice)   # «gpu», «cpu» or "" (not the ship’s acted voice): the watchdog's
             if line_dev:
                 act(opts.get("id"), device=line_dev)
             gen, gave_up = {"n": 0}, [None]
@@ -1762,7 +1762,7 @@ class Box:
                             a, sr = cached_synth(self.eng, role[6:], s, False, None)
                         elif role == "sound:mini":
                             a, sr = make_mini_chime()
-                        elif role == "sound:play":   # the marker, then her plain voice says «Play»
+                        elif role == "sound:play":   # the marker, then the ship’s plain voice says «Play»
                             m, sr = make_play_marker()
                             w, sr2 = cached_synth(self.eng, pv, "Play.", False, None)
                             a = np.concatenate([m, np.asarray(w, dtype=np.float32)]).astype(np.float32) if sr == sr2 else m
@@ -1792,10 +1792,10 @@ class Box:
                         if self.eng.mode == "cpu" and line_dev == "cpu" and hung is None:
                             pass
                         elif line_dev == "gpu" and self.eng.mode == "cpu" and hung is None:
-                            line_dev = "cpu"   # no hang: her next pieces go to the processor by themselves, nothing is made twice
+                            line_dev = "cpu"   # no hang: its next pieces go to the processor by themselves, nothing is made twice
                             act(opts.get("id"), device="cpu")
                         if self.eng.mode == "cpu" and hung is not None and hung != gave_up[0]:
-                            # a card call hangs and the watchdog moved her voice: the piece is made again on the processor, once per hung call
+                            # a card call hangs and the watchdog moved the ship’s voice: the piece is made again on the processor, once per hung call
                             gave_up[0] = hung
                             gen["n"] += 1
                             line_dev, rec["switched_to_cpu"] = "cpu", True
@@ -1809,9 +1809,9 @@ class Box:
                         if opts.get("alarm"):
                             self.player.play(*make_alarm(opts["alarm"] if opts["alarm"] in ALARMS else ALARM_DEFAULT["kind"]))
                         elif (fr or {}).get("kind") == "test":
-                            self.player.play(*make_test_chime())   # a test is never taken for her real work
+                            self.player.play(*make_test_chime())   # a test is never taken for its real work
                         elif line_dev == "cpu":
-                            self.player.play(*self.cpu_sound())   # her CPU sound before every line in her processor voice (it stands in for the chime)
+                            self.player.play(*self.cpu_sound())   # its CPU sound before every line in the ship’s processor voice (it stands in for the chime)
                         elif chime:
                             self.player.play(*self.chime)
                         rec["first_audio_ms"] = round((time.perf_counter() - t_in) * 1000)
@@ -1879,7 +1879,7 @@ class Computer:
         self.voice = eng.pick(cfg.get("voice"), cfg.get("fallback_voice"))
         threading.Thread(target=self.morning_loop, daemon=True).start()
         threading.Thread(target=self.monitor_loop, daemon=True).start()
-        threading.Thread(target=self.gpu_watch_loop, daemon=True).start()   # the watchdog: only with her acted voice on a card
+        threading.Thread(target=self.gpu_watch_loop, daemon=True).start()   # the watchdog: only with the ship’s acted voice on a card
         if cfg.get("greet_on_start") and not self.quiet_now():
             self.announce(random.choice(cfg.get("greetings") or DEFAULTS["greetings"]))
 
@@ -1890,8 +1890,8 @@ class Computer:
         v = {k: self.cfg.get(k) for k in CONFIG_KEYS if k != "brain_gpu_layers"}
         v["brain_gpu_layers"] = brain_layers(self.cfg)
         v["brain_build"] = self.cfg.get("brain_build")
-        v["mode"] = self.cfg.get("mode")   # gpu, cpu, cpu-full or amd: what Settings says about her voice   # cuda, vulkan or cpu: what Settings says about where her brain can go
-        v["voice"] = self.voice   # the voice she really speaks with (c:nicole falls back to k:af_nicole on a PC without the acted voice)
+        v["mode"] = self.cfg.get("mode")   # gpu, cpu, cpu-full or amd: what Settings says about the ship’s voice   # cuda, vulkan or cpu: what Settings says about where its brain can go
+        v["voice"] = self.voice   # the voice it really speaks with (c:nicole falls back to k:af_nicole on a PC without the acted voice)
         return v
 
     def set_config(self, changes):
@@ -1959,8 +1959,8 @@ class Computer:
         return {"queued": self.box.say(v, text, chime=True, whisper=whisper, casual=casual, opts=opts), "id": opts.get("id"), "voice": v, "whisper": whisper}
 
     def monitor_loop(self):
-        """every 5 s: the graphics card, memory and her own speed, said in plain words; when she turns slow or stuck,
-        her plain CPU voice says so at once, past the queue (at most once in 10 minutes; never in quiet hours)"""
+        """every 5 s: the graphics card, memory and its own speed, said in plain words; when it turns slow or stuck,
+        its plain CPU voice says so at once, past the queue (at most once in 10 minutes; never in quiet hours)"""
         last, first = "ready", True
         while True:
             try:
@@ -1970,7 +1970,7 @@ class Computer:
                 st = diag_state(STATS["gpu"], STATS["ram"], recent_speed(), oldest, len(q), any(v.startswith("c:") for v in self.eng.voices))
                 STATS.update(st)
                 if STATS["best_s"]:
-                    STATS["minimum"] = (f"her full voice ran best at {STATS['best_s']} s a sentence, with "
+                    STATS["minimum"] = (f"its full voice ran best at {STATS['best_s']} s a sentence, with "
                                         f"{STATS['best_free_mb'] if STATS['best_free_mb'] is not None else '?'} MB of graphics memory free")
                 if st["verdict"] in ("slow", "stuck") and last == "ready" and not self.quiet_now() and time.time() - STATS["warned_at"] > 600:
                     STATS["warned_at"] = time.time()
@@ -1987,7 +1987,7 @@ class Computer:
                 idle_park = float(self.cfg.get("idle_park_s") or 0)
                 if (idle_park and self.eng.cbox is not None and not getattr(self.eng, "cpu_only", False) and not getattr(self.eng, "parked", False) and not q and not self.box.busy
                         and time.time() - getattr(self.eng, "last_acted", time.time()) > idle_park):
-                    threading.Thread(target=self.eng.park, daemon=True).start()   # quiet for idle_park_s: her acted voice rests in RAM
+                    threading.Thread(target=self.eng.park, daemon=True).start()   # quiet for idle_park_s: the ship’s acted voice rests in RAM
                 if first and self.cfg.get("greet_on_start") and st["verdict"] in ("slow", "stuck", "plain") and not self.quiet_now():
                     self.announce("Starting up. " + st["plain"], "high")   # his ask: context-aware initiation, plain words
                 first = False
@@ -1997,9 +1997,9 @@ class Computer:
             time.sleep(5)
 
     def gpu_watch_loop(self):
-        """the watchdog (29 Nov 2026): the card read every 0.5 s while she has a line in flight or waiting (1 s on the
+        """the watchdog (29 Nov 2026): the card read every 0.5 s while it has a line in flight or waiting (1 s on the
         processor, 5 s when quiet); voice_device decides and the engines switch; the processor copy sleeps after 10 minutes
-        unused while she is on the card"""
+        unused while it is on the card"""
         eng = self.box.eng
         if eng.cbox is None or getattr(eng, "cpu_only", False):   # nothing to watch: no card voice
             return
@@ -2009,12 +2009,12 @@ class Computer:
                 active = eng.gpu_inflight_since is not None or self.box.q.qsize() > 0 or self.box.busy
                 r = gpu_now()
                 free = r.get("vram_free_mb")
-                need = 3500 if getattr(eng, "parked", False) else 1000   # waking needs room for all of her; awake, a margin
+                need = 3500 if getattr(eng, "parked", False) else 1000   # waking needs room for all of it; awake, a margin
                 new = voice_device(eng.vstate, time.time(), free, active, eng.gpu_inflight_since is not None, need)
                 if eng.vstate.get("manual") and new["mode"] == "gpu" and eng.mode == "cpu":
-                    new["mode"] = "cpu"   # you moved her to the processor himself: she stays until you move her back
+                    new["mode"] = "cpu"   # you moved it to the processor himself: it stays until you move it back
                 if new.get("full_since") is not None and eng.cpu_cbox is None and STATS.get("cpu_voice") != "waking":
-                    threading.Thread(target=eng.cpu_load, daemon=True).start()   # the 3 s count runs: her processor voice starts waking now
+                    threading.Thread(target=eng.cpu_load, daemon=True).start()   # the 3 s count runs: the ship’s processor voice starts waking now
                 eng.vstate.update(full_since=new.get("full_since"), free_since=new.get("free_since"), free_mb=free, total_mb=r.get("vram_total_mb"))
                 if new["mode"] != eng.mode:
                     (eng.go_cpu if new["mode"] == "cpu" else eng.go_gpu)(new["reason"])
@@ -2027,7 +2027,7 @@ class Computer:
             time.sleep(pace)
 
     def warn_plain(self):
-        """her plain Kokoro voice, straight to the speakers, not through the waiting queue"""
+        """its plain Kokoro voice, straight to the speakers, not through the waiting queue"""
         wid = next(LINE_IDS)
         try:
             if self.eng.kokoro is None:
@@ -2037,7 +2037,7 @@ class Computer:
             s, sr = self.eng.kokoro.create("Heads up, captain. The graphics card is too busy, so my full voice is running slow. "
                                                "Close or lower a game, or some browser tabs, and I'll catch up.", voice="af_nicole", speed=1.0, lang="en-us")
             import numpy as np
-            self.box.player.play(np.asarray(s, dtype=np.float32), sr, skip=threading.Event())   # through her own player: between two sounds, never over one
+            self.box.player.play(np.asarray(s, dtype=np.float32), sr, skip=threading.Event())   # through its own player: between two sounds, never over one
             act(wid, state="spoken")
         except Exception as e:
             STATS["errors"].append("warning: " + repr(e)[:160])
@@ -2053,7 +2053,7 @@ class Computer:
                 self.announce(f"Good morning, {{captain}}. [happy] Quiet hours are over. {n} notice{'s' if n != 1 else ''} came in while you slept.")
 
     def brain_call(self, messages, max_tokens):
-        """one call to her brain, local or GitHub as config\\install.json says: (text, finish reason, completion tokens)"""
+        """one call to its brain, local or GitHub as config\\install.json says: (text, finish reason, completion tokens)"""
         b = self.cfg["brain"]
         if b.get("mode") == "github":
             tok = github_token()
@@ -2075,7 +2075,7 @@ class Computer:
         return str(c["message"]["content"]).strip(), c.get("finish_reason"), (j.get("usage") or {}).get("completion_tokens")
 
     def turn(self, msg, from_page=True):
-        """one turn with her brain through nicole_core: her seed, the box's action, the check, and the performer when voice
+        """one turn with its brain through nicole_core: its seed, the box's action, the check, and the performer when voice
         play is opted in; config brain_helpers false keeps the plain persona chat (ask_brain)"""
         if self.cfg.get("brain_helpers") is False:
             return {"reply": self.ask_brain(msg), "missed": [], "note": "", "acted": False, "ran_long": False, "tokens": None}
@@ -2086,7 +2086,7 @@ class Computer:
         return (str(STATS.get("plain") or "") + " " + now_line(self)).strip()
 
     def request(self, who, text, priority="normal", body=None):
-        """a chat's request: her brain says it in her own words (a fresh context, never the page's chat), and it is spoken
+        """a chat's request: its brain says it in its own words (a fresh context, never the page's chat), and it is spoken
         through announce, so quiet hours and the repeat guard apply as for any notice"""
         try:
             self.last_chat = time.time()
@@ -2099,12 +2099,12 @@ class Computer:
             fr.setdefault("chat", who)   # the frame names at least the chat it came from
             style["frame"] = fr
             r = self.announce(out["reply"], priority, None, True, style)
-            act(r.get("id"), modules=out.get("modules"), left_out=out.get("left_out"))   # what her prompt carried, for Activity
+            act(r.get("id"), modules=out.get("modules"), left_out=out.get("left_out"))   # what its prompt carried, for Activity
             return r
         except Exception as e:
             STATS["errors"].append("request: " + repr(e)[:160])
             act(next(LINE_IDS), ts=now_iso(), state="failed", source="request", out="speakers", preview=str(text)[:50], error="the brain: " + repr(e)[:100])
-            try:   # her brain failed: the message itself, plainly, so it still reaches the captain
+            try:   # its brain failed: the message itself, plainly, so it still reaches the captain
                 fr = dict((body or {}).get("frame") or {}) if isinstance((body or {}).get("frame"), dict) else {}
                 fr.setdefault("chat", who)
                 return self.announce(core.plain_message(text), priority, None, True, {"frame": fr, "source": "request", "cap": 1200})
@@ -2162,63 +2162,63 @@ h3{margin:0 0 6px;font-weight:500;font-size:15px}.small{font-size:12px;color:#9c
 label.f{display:flex;flex-direction:column;gap:3px;flex:1;min-width:130px;font-size:12px;color:#9c9a92}label.f select{min-width:0;width:100%}
 table{width:100%;border-collapse:collapse;font-size:12px}td{padding:3px 4px;border-top:1px solid #2e2d29;vertical-align:top;overflow-wrap:anywhere}
 #acts{max-height:300px;overflow:auto}#acts td:nth-child(-n+3){white-space:nowrap}#log:empty{min-height:48px}.vb{max-width:2600px;margin:0 auto 12px;padding:14px 18px;border-radius:10px;font-size:clamp(16px,calc(10px + .5vw),22px);font-weight:600;color:#fff}</style></head><body><div id="vbanner" class="vb" style="display:none"></div><div id="cpunote" class="card small" style="display:none;max-width:2600px;margin:0 auto 12px"></div><div id="where" class="vb" style="display:none;background:transparent;border:1px solid #555;padding:10px 14px"><div id="wchips" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center"></div><div class="small" style="margin-top:6px">purple: the graphics card \u00b7 teal: the processor, by design or by your choice \u00b7 orange: the processor because the card is full, or the AMD card did not answer</div></div><div class="wrap"><div>
-<div class="card"><h3>How Nicole is doing</h3><div id="conn" class="small">connecting...</div>
-<div id="diag" style="margin:6px 0 4px">checking how Nicole is doing...</div><div id="now" style="margin:4px 0 8px"></div>
+<div class="card"><h3>How Z is doing</h3><div id="conn" class="small">connecting...</div>
+<div id="diag" style="margin:6px 0 4px">checking how Z is doing...</div><div id="now" style="margin:4px 0 8px"></div>
 <div class="small">Graphics card memory: <span id="gpuT"></span></div><div class="meter"><i id="gpuM"></i></div>
 <div class="small">Memory (RAM): <span id="ramT"></span></div><div class="meter"><i id="ramM"></i></div>
 <div class="small">Pagefile (commit): <span id="pfT"></span></div><div class="meter"><i id="pfM"></i></div>
-<div class="kv"><b>Her voice</b><span id="voiceS"></span><b>Her brain</b><span id="brainS"></span><b>Saved lines</b><span id="cacheS"></span></div>
+<div class="kv"><b>The ship’s voice</b><span id="voiceS"></span><b>Its brain</b><span id="brainS"></span><b>Saved lines</b><span id="cacheS"></span></div>
 <div class="row"><button id="rep">Copy diagnostic report</button></div></div>
-<div class="card"><h3>Direct line <span class="small">she says exactly what you type</span></h3>
+<div class="card"><h3>Direct line <span class="small">it says exactly what you type</span></h3>
 <textarea id="t" placeholder="Type a line, Enter to speak (Shift+Enter for a new line)"></textarea>
-<div class="row"><select id="v"></select><button id="go">Speak</button><button id="sk">Skip</button><button id="pz" title="pause her on your speakers: Resume carries on from the same point">Pause</button></div>
+<div class="row"><select id="v"></select><button id="go">Speak</button><button id="sk">Skip</button><button id="pz" title="pause it on your speakers: Resume carries on from the same point">Pause</button></div>
 <div class="row"><label class="f">Whisper<select id="wh"><option value="off">off</option><option value="on">on</option><option value="quiet">in quiet hours</option></select></label>
 <label class="f">Mood<select id="mo"><option value="">none</option></select></label>
 <label class="f">Strength<select id="in"><option value="1">1, a touch</option><option value="2">2, every sentence</option><option value="3">3, all out</option></select></label></div>
 <div class="row"><label class="f">Pause after each sentence<select id="pa"><option value="0">none</option><option value="250">0.25 s</option><option value="500">0.5 s</option><option value="1000">1 s</option><option value="2000">2 s</option></select></label>
-<label class="f">Variety<select id="va"><option value="0.5">steady</option><option value="0" selected>her normal</option><option value="1.0">lively</option></select></label>
-<label class="f">Alarm before the line<select id="al"><option value="">none</option><option value="default">her alarm sound</option><option value="warm">warm</option><option value="deep">deep</option><option value="pulse">pulse</option><option value="bells">bells</option></select></label></div>
+<label class="f">Variety<select id="va"><option value="0.5">steady</option><option value="0" selected>its normal</option><option value="1.0">lively</option></select></label>
+<label class="f">Alarm before the line<select id="al"><option value="">none</option><option value="default">its alarm sound</option><option value="warm">warm</option><option value="deep">deep</option><option value="pulse">pulse</option><option value="bells">bells</option></select></label></div>
 <div class="row"><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="ca" style="width:auto"> Casual pace (longer pieces, fewer stops)</label></div>
 <div id="st">loading voices</div></div>
-<div class="card"><h3>Ask Nicole <span class="small">she understands, answers, acts, and plays with her voice</span></h3><div id="log" style="max-height:300px;overflow:auto;border:1px solid #55534a;border-radius:8px;padding:8px;font-size:13px"></div>
-<div class="row"><input id="ci" style="flex:1;font:inherit;color:inherit;background:#1f1f1d;border:1px solid #55534a;border-radius:8px;padding:8px" placeholder="Ask her anything, or ask her to play: a long uuuuhm, a sigh, a whisper..."><button id="cs">Send</button></div>
-<div class="small" style="margin-top:6px">Her replies use the whisper and mood set above, at her casual pace.</div></div>
+<div class="card"><h3>Ask Z <span class="small">it understands, answers, acts, and plays with the ship’s voice</span></h3><div id="log" style="max-height:300px;overflow:auto;border:1px solid #55534a;border-radius:8px;padding:8px;font-size:13px"></div>
+<div class="row"><input id="ci" style="flex:1;font:inherit;color:inherit;background:#1f1f1d;border:1px solid #55534a;border-radius:8px;padding:8px" placeholder="Ask it anything, or ask it to play: a long uuuuhm, a sigh, a whisper..."><button id="cs">Send</button></div>
+<div class="small" style="margin-top:6px">Its replies use the whisper and mood set above, at its casual pace.</div></div>
 </div><div class="rc"><div class="rA">
 <div class="card"><h3>Activity: where each line is</h3><div id="acts" class="small">no lines yet</div></div></div><div class="rB">
-<div class="card"><h3>Settings <span class="small">saved in her config, live at once</span></h3>
-<div class="row"><label class="f">Her voice for notices and chat<select id="c_voice"></select></label></div>
+<div class="card"><h3>Settings <span class="small">saved in its config, live at once</span></h3>
+<div class="row"><label class="f">The ship’s voice for notices and chat<select id="c_voice"></select></label></div>
 <div class="row"><label class="f">Quiet hours from<select id="c_qa"></select></label><label class="f">until<select id="c_qb"></select></label></div>
 <div class="row"><label class="f">In quiet hours, notices are<select id="c_quiet_mode"></select></label></div>
 <div class="row"><label class="f">Alarm sound<select id="c_alarm_sound"></select></label><button id="b_alarm">Test alarm</button></div>
-<div class="row"><label class="f">Her CPU sound (before a line in her processor voice)<select id="c_cpu_sound"></select></label><button id="b_cpusnd">Test it</button></div>
+<div class="row"><label class="f">Its CPU sound (before a line in the ship’s processor voice)<select id="c_cpu_sound"></select></label><button id="b_cpusnd">Test it</button></div>
 <div class="row"><label class="f">Repeat guard: the same notice not again within<select id="c_cooldown_s"></select></label></div>
-<div class="row"><label class="f">Her voice rests after<select id="c_idle_park_s"></select></label><label class="f">Her brain sleeps after<select id="c_brain_idle_s"></select></label></div>
-<div class="small" id="amdvoicenote" style="display:none;border:1px solid #9f1239;border-radius:8px;padding:8px;margin-top:8px">Her voice on the AMD card (experimental): this install runs her acted voice on an AMD Radeon RX 6800 or 6900 series card (RDNA2), through AMD\u2019s ROCm build of PyTorch. It is untested on a real AMD card. If she sounds wrong, crackles or is slower than the processor, reinstall with -Voice acted to run her on the processor; if the card stops answering, she falls back to the processor by herself. AMD-TESTING.md in her folder lists the checks a tester can run.</div>
-<div class="small" id="amdnote" style="display:none;border:1px solid #9f1239;border-radius:8px;padding:8px;margin-top:8px">Her brain on an AMD card: this install found an AMD card and uses llama.cpp\u2019s Vulkan build for her brain. This setting is meant for AMD cards only. It could be tested only on an NVIDIA RTX card (Vulkan runs there too), never on an AMD card, so if her brain is slow or stops, set it back to the processor. On a PC with a built-in graphics chip as well, logs\\brain.log says which device Vulkan used.</div>
-<div class="row"><label class="f">Her brain lives on<select id="c_brain_gpu_layers"></select></label><button id="b_brainrs">Restart her brain now</button></div>
-<div class="row"><label class="f">Her replies (a longer one takes longer to make)<select id="c_reply_tokens"></select></label></div>
+<div class="row"><label class="f">The ship’s voice rests after<select id="c_idle_park_s"></select></label><label class="f">Its brain sleeps after<select id="c_brain_idle_s"></select></label></div>
+<div class="small" id="amdvoicenote" style="display:none;border:1px solid #9f1239;border-radius:8px;padding:8px;margin-top:8px">The ship’s voice on the AMD card (experimental): this install runs the ship’s acted voice on an AMD Radeon RX 6800 or 6900 series card (RDNA2), through AMD\u2019s ROCm build of PyTorch. It is untested on a real AMD card. If it sounds wrong, crackles or is slower than the processor, reinstall with -Voice acted to run it on the processor; if the card stops answering, it falls back to the processor by itself. AMD-TESTING.md in its folder lists the checks a tester can run.</div>
+<div class="small" id="amdnote" style="display:none;border:1px solid #9f1239;border-radius:8px;padding:8px;margin-top:8px">Its brain on an AMD card: this install found an AMD card and uses llama.cpp\u2019s Vulkan build for its brain. This setting is meant for AMD cards only. It could be tested only on an NVIDIA RTX card (Vulkan runs there too), never on an AMD card, so if its brain is slow or stops, set it back to the processor. On a PC with a built-in graphics chip as well, logs\\brain.log says which device Vulkan used.</div>
+<div class="row"><label class="f">Its brain lives on<select id="c_brain_gpu_layers"></select></label><button id="b_brainrs">Restart its brain now</button></div>
+<div class="row"><label class="f">Its replies (a longer one takes longer to make)<select id="c_reply_tokens"></select></label></div>
 <div class="row"><label class="f">Who-said-it frame (before a chat\u2019s request)<select id="c_frame"></select></label></div>
-<div class="small" id="budget" style="margin-top:6px">her prompt budget: loading\u2026</div>
-<div class="row vp" style="display:none"><label class="f">Her delivery (sounds she adds on her own; the voice-play opt-in)<select id="c_delivery"></select></label></div>
-<div class="row"><label class="f">Keep on disk (her history and this page’s choices; off by default)<select id="c_keep_on_disk"></select></label></div>
-<div class="small">Files: logs\\history in her folder (her lines and chat, one file a day) and config\\page.json. Audio is never saved; her settings above are always saved.</div>
+<div class="small" id="budget" style="margin-top:6px">its prompt budget: loading\u2026</div>
+<div class="row vp" style="display:none"><label class="f">Its delivery (sounds it adds on its own; the voice-play opt-in)<select id="c_delivery"></select></label></div>
+<div class="row"><label class="f">Keep on disk (its history and this page’s choices; off by default)<select id="c_keep_on_disk"></select></label></div>
+<div class="small">Files: logs\\history in its folder (its lines and chat, one file a day) and config\\page.json. Audio is never saved; its settings above are always saved.</div>
 <div id="cst" class="small" style="margin-top:6px"></div></div>
 <div class="card"><h3>Controls</h3>
-<div class="row"><button data-a="park">Rest her voice now</button><button data-a="wake">Wake her voice now</button></div>
-<div class="row"><button data-a="brain_sleep">Put her brain to sleep</button><button data-a="brain_wake">Wake her brain</button></div>
+<div class="row"><button data-a="park">Rest the ship’s voice now</button><button data-a="wake">Wake the ship’s voice now</button></div>
+<div class="row"><button data-a="brain_sleep">Put its brain to sleep</button><button data-a="brain_wake">Wake its brain</button></div>
 <div class="row"><button data-a="test_line">Test line</button><button data-a="cache_clear">Clear the line cache</button></div>
-<div class="row gpuonly"><button data-a="voice_cpu">Her voice to the processor</button><button data-a="voice_gpu">Back to the graphics card</button></div>
+<div class="row gpuonly"><button data-a="voice_cpu">The ship’s voice to the processor</button><button data-a="voice_gpu">Back to the graphics card</button></div>
 <div id="kst" class="small" style="margin-top:6px"></div></div>
-<div class="card" id="gvcard" style="display:none"><h3>Guest voices <span class="small">heard only in play; each names itself, then Nicole names it; never a new one in quiet hours</span></h3>
-<div class="row"><label class="f">Guest voices in her play<select id="c_guest_level"></select></label><label class="f">Guest volume<select id="c_guest_volume"></select></label></div>
+<div class="card" id="gvcard" style="display:none"><h3>Guest voices <span class="small">heard only in play; each names itself, then Z names it; never a new one in quiet hours</span></h3>
+<div class="row"><label class="f">Guest voices in its play<select id="c_guest_level"></select></label><label class="f">Guest volume<select id="c_guest_volume"></select></label></div>
 <div id="guests" class="small">no guest has played yet</div></div>
 <div class="card"><h3>Opt-ins <span class="small">off unless you choose them; turning one off removes nothing</span></h3>
-<div class="row"><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="op_voice_play" style="width:auto"> Her voice-play library: the sound palette, the performer and the Sound lab</label></div>
+<div class="row"><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="op_voice_play" style="width:auto"> The ship’s voice-play library: the sound palette, the performer and the Sound lab</label></div>
 <div class="row"><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="op_seed_stash" style="width:auto"> The Seed Stash: a starter for small local models</label></div>
 <div class="row"><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="op_guest_voices" style="width:auto"> Guest voices in play: another voice may say a play line, then names itself</label></div>
-<div class="small">Try her plain first, then add one at a time, so you notice what each one changes. OPT-INS.bat sets the same switches.</div>
+<div class="small">Try it plain first, then add one at a time, so you notice what each one changes. OPT-INS.bat sets the same switches.</div>
 <div id="ost" class="small" style="margin-top:6px"></div></div>
-<div class="card vp" id="labcard" style="display:none"><h3>Sound lab <span class="small">hear each of her sounds; keep the good ones in nicole\\SOUNDS.md (the voice-play opt-in)</span></h3>
+<div class="card vp" id="labcard" style="display:none"><h3>Sound lab <span class="small">hear each of its sounds; keep the good ones in nicole\\SOUNDS.md (the voice-play opt-in)</span></h3>
 <div id="labb" class="row"></div>
 <div class="row"><button data-try="off">Try a line: off</button><button data-try="a little">a little</button><button data-try="a lot">a lot</button></div>
 <div id="lst" class="small" style="margin-top:6px"></div></div>
@@ -2238,7 +2238,7 @@ async function say(){const text=$('t').value.trim(); if(!text){st.textContent='T
  const j=await r.json(); st.textContent=r.ok?('queued'+(j.id?' as line '+j.id:'')+', '+j.queued+' waiting'):('refused: '+(j.error||r.status)); if(r.ok)$('t').value=''; acts()}
 let KEEP='off',PAUSED=false,LIVEHELD=false,PLID=null;const PL=new Audio(),POS={};   // one player for every replay: one voice at a time
 $('go').onclick=say; $('sk').onclick=()=>{plStop();LIVEHELD=false;post('/skip',{}).then(()=>{st.textContent='skipped: the line\u2019s \u293c rest button says the rest';acts()})};
-$('pz').onclick=()=>{LIVEHELD=false;post(PAUSED?'/resume':'/pause',{out:'speakers'}).then(()=>{st.textContent=PAUSED?'carrying on':'paused, her place kept';diag()})};
+$('pz').onclick=()=>{LIVEHELD=false;post(PAUSED?'/resume':'/pause',{out:'speakers'}).then(()=>{st.textContent=PAUSED?'carrying on':'paused, its place kept';diag()})};
 $('t').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();say()}});
 let downSince=null;
 function meter(id,frac,warn){const m=$(id);frac=Math.max(0,Math.min(1,frac||0));m.style.width=(frac*100).toFixed(0)+'%';m.style.background=frac>=warn?'#ff4d4d':frac>=warn-0.1?'#ffb84d':'#4da6ff'}
@@ -2246,26 +2246,26 @@ function dot(color,text){const c=$('conn');c.textContent='';const s=document.cre
 function vbanner(v){const b=$('vbanner'),n=$('cpunote');if(!b)return;if(!v||!v.mode){b.style.display='none';return}b.style.display='';
  for(const e of document.querySelectorAll('.gpuonly'))e.style.display=v.cpu_only?'none':'';
  const mb=(v.free_mb!=null&&v.total_mb)?' ('+v.free_mb+' of '+v.total_mb+' MB free)':'';
- if(v.cpu_only){b.style.background=v.by_design?'#0f766e':'#b85e0d';b.textContent=v.acted?(v.fell_back?'Processor voice: '+v.reason+'. Slower than the card, and her real voice; AMD-TESTING.md in her folder lists the checks.':'Processor voice: this PC runs her acted voice on the processor, by design. Slower than a graphics card, and her real voice.'):(v.by_design?'Processor voice: '+v.reason+', so she speaks with her plain voice on the processor. Nothing is wrong.':'CPU voice: '+v.reason+', so she speaks with her plain voice on the processor.');
+ if(v.cpu_only){b.style.background=v.by_design?'#0f766e':'#b85e0d';b.textContent=v.acted?(v.fell_back?'Processor voice: '+v.reason+'. Slower than the card, and the ship’s real voice; AMD-TESTING.md in its folder lists the checks.':'Processor voice: this PC runs the ship’s acted voice on the processor, by design. Slower than a graphics card, and the ship’s real voice.'):(v.by_design?'Processor voice: '+v.reason+', so it speaks with the ship’s plain voice on the processor. Nothing is wrong.':'CPU voice: '+v.reason+', so it speaks with the ship’s plain voice on the processor.');
   let seen=false;try{seen=localStorage.getItem('nicole.cpunote')==='1'}catch(e){}
-  if(n&&v.by_design&&!seen&&n.style.display==='none'){n.style.display='';n.textContent='';n.appendChild(document.createTextNode(v.acted?'First run on this PC: her acted voice runs on the processor here, by design. It is slower than on a graphics card, and it is her real voice. The banner stays teal, and that is expected. ':'First run on this PC: her acted voice (Chatterbox) needs an NVIDIA graphics card with about 3.5 GB free, or a processor install of it, so here she speaks with Kokoro\u2019s Nicole on the processor. The banner stays teal, and that is expected. '));
+  if(n&&v.by_design&&!seen&&n.style.display==='none'){n.style.display='';n.textContent='';n.appendChild(document.createTextNode(v.acted?'First run on this PC: the ship’s acted voice runs on the processor here, by design. It is slower than on a graphics card, and it is the ship’s real voice. The banner stays teal, and that is expected. ':'First run on this PC: the ship’s acted voice (Chatterbox) needs an NVIDIA graphics card with about 3.5 GB free, or a processor install of it, so here it speaks with Kokoro\u2019s Nicole on the processor. The banner stays teal, and that is expected. '));
    const x=document.createElement('button');x.textContent='Got it';x.onclick=()=>{try{localStorage.setItem('nicole.cpunote','1')}catch(e){}n.style.display='none'};n.appendChild(x)}
   return}
  if(n)n.style.display='none';
- if(v.mode==='cpu'){b.style.background=v.manual?'#0f766e':'#b85e0d';b.textContent=v.manual?'CPU voice: you moved her to the processor'+mb+'. She stays there, slower, with her CPU sound first, until you press Back to the graphics card.':'CPU voice: the graphics card is full'+mb+'. She speaks on the processor, slower, with her CPU sound first.'+(v.reason?' Why: '+v.reason+'.':'')}
- else if(v.full_for>0){b.style.background='#b85e0d';b.textContent='Switching: the graphics card is full'+mb+' while she speaks, '+v.full_for+' s of 3.'}
- else{b.style.background='#5a2a9c';b.textContent='GPU voice: she speaks on the graphics card'+mb+'.'+(v.cpu_voice==='awake'?' Her processor voice is still awake, and sleeps after 10 minutes unused.':'')}}
+ if(v.mode==='cpu'){b.style.background=v.manual?'#0f766e':'#b85e0d';b.textContent=v.manual?'CPU voice: you moved it to the processor'+mb+'. It stays there, slower, with its CPU sound first, until you press Back to the graphics card.':'CPU voice: the graphics card is full'+mb+'. It speaks on the processor, slower, with its CPU sound first.'+(v.reason?' Why: '+v.reason+'.':'')}
+ else if(v.full_for>0){b.style.background='#b85e0d';b.textContent='Switching: the graphics card is full'+mb+' while it speaks, '+v.full_for+' s of 3.'}
+ else{b.style.background='#5a2a9c';b.textContent='GPU voice: it speaks on the graphics card'+mb+'.'+(v.cpu_voice==='awake'?' The ship’s processor voice is still awake, and sleeps after 10 minutes unused.':'')}}
 function chip(color,text,act,label){const c=document.createElement('span');c.style.cssText='display:inline-flex;gap:8px;align-items:center;padding:6px 12px;border-radius:16px;color:#fff;font-weight:600;background:'+color;c.textContent=text;
  if(act){const b=document.createElement('button');b.textContent=label;b.style.cssText='font-size:12px;padding:2px 8px';b.onclick=()=>ctl(act,$('kst'));c.appendChild(b)}return c}
-function whereStrip(j){const w=$('where'),c=$('wchips');if(!w||!c)return;c.textContent='';const v=j.voice_device||{};   // where she runs, at a glance: the words carry it, the colour adds to it
+function whereStrip(j){const w=$('where'),c=$('wchips');if(!w||!c)return;c.textContent='';const v=j.voice_device||{};   // where it runs, at a glance: the words carry it, the colour adds to it
  if(!v.mode)return;
- if(!v.acted)c.appendChild(chip(v.by_design?'#0f766e':'#b85e0d','Her voice: plain, on the processor'+(v.by_design?' (this PC, by design)':'')));
- else if(v.mode==='gpu')c.appendChild(chip(v.amd?'#9f1239':'#5a2a9c',v.amd?'Her voice: acted, on the AMD card (experimental)':'Her voice: acted, on the graphics card','voice_cpu','to the processor'));
- else if(v.fell_back)c.appendChild(chip('#b85e0d','Her voice: acted, on the processor (the AMD card did not answer)'));
- else if(v.by_design)c.appendChild(chip('#0f766e','Her voice: acted, on the processor (this PC, by design)'));
- else if(v.manual)c.appendChild(chip('#0f766e','Her voice: acted, on the processor (your choice)','voice_gpu','back to the card'));
- else c.appendChild(chip('#b85e0d','Her voice: acted, on the processor (the card is full)'));
- const bp=j.brain_place;c.appendChild(bp==='card'?chip('#5a2a9c','Her brain: on the graphics card'):bp==='amd-vulkan'?chip('#9f1239','Her brain: on the AMD card (Vulkan)'):chip('#0f766e','Her brain: on the processor'));
+ if(!v.acted)c.appendChild(chip(v.by_design?'#0f766e':'#b85e0d','The ship’s voice: plain, on the processor'+(v.by_design?' (this PC, by design)':'')));
+ else if(v.mode==='gpu')c.appendChild(chip(v.amd?'#9f1239':'#5a2a9c',v.amd?'The ship’s voice: acted, on the AMD card (experimental)':'The ship’s voice: acted, on the graphics card','voice_cpu','to the processor'));
+ else if(v.fell_back)c.appendChild(chip('#b85e0d','The ship’s voice: acted, on the processor (the AMD card did not answer)'));
+ else if(v.by_design)c.appendChild(chip('#0f766e','The ship’s voice: acted, on the processor (this PC, by design)'));
+ else if(v.manual)c.appendChild(chip('#0f766e','The ship’s voice: acted, on the processor (your choice)','voice_gpu','back to the card'));
+ else c.appendChild(chip('#b85e0d','The ship’s voice: acted, on the processor (the card is full)'));
+ const bp=j.brain_place;c.appendChild(bp==='card'?chip('#5a2a9c','Its brain: on the graphics card'):bp==='amd-vulkan'?chip('#9f1239','Its brain: on the AMD card (Vulkan)'):chip('#0f766e','Its brain: on the processor'));
  w.style.display=''}
 async function diag(){try{const j=await (await fetch('/diag')).json();downSince=null;vbanner(j.voice_device);whereStrip(j);
  dot('#2aff8a','answering, '+hms(j.answered_at)+(j.quiet_now?' · quiet hours now':''));
@@ -2273,14 +2273,14 @@ async function diag(){try{const j=await (await fetch('/diag')).json();downSince=
  const d=$('diag');d.textContent='';const b=document.createElement('b');b.style.color=c;b.textContent='● '+j.verdict+'  ';d.appendChild(b);d.appendChild(document.createTextNode(j.plain||''));
  if(j.minimum){const m=document.createElement('div');m.className='small';m.textContent=j.minimum;d.appendChild(m)}
  PAUSED=!!j.paused;$('pz').textContent=PAUSED?'Resume':'Pause';
- $('now').textContent=(PAUSED?'\u23f8 paused, her place kept: Resume carries on (after 5 min she carries on by herself) \u00b7 ':'')+(j.now||'');
+ $('now').textContent=(PAUSED?'\u23f8 paused, its place kept: Resume carries on (after 5 min it carries on by itself) \u00b7 ':'')+(j.now||'');
  const g=j.gpu||{}; if(g.vram_total_mb){$('gpuT').textContent=g.vram_used_mb+' of '+g.vram_total_mb+' MB used'+(g.busy_pct==null?' (busy: no reading)':', '+g.busy_pct+'% busy');meter('gpuM',g.vram_used_mb/g.vram_total_mb,0.92)}else{$('gpuT').textContent=g.error||'no reading yet'}
  const m=j.ram||{}; if(m.ram_total_gb){$('ramT').textContent=m.ram_used_pct+'% used, '+m.ram_free_gb+' of '+m.ram_total_gb+' GB free';meter('ramM',m.ram_used_pct/100,0.92);
   $('pfT').textContent=m.commit_free_gb+' of '+m.commit_total_gb+' GB free';meter('pfM',1-m.commit_free_gb/m.commit_total_gb,0.92)}else{$('ramT').textContent=m.error||'no reading yet'}
  const vs={awake:'awake',parked:'resting',waking:'waking'}[j.voice_state]||j.voice_state||'?';
  $('voiceS').textContent=vs+(j.voice_state==='parked'&&j.parked_at?' since '+hms(j.parked_at):'')+(j.last_park_s!=null?' · last rest took '+j.last_park_s+' s':'')+(j.last_wake_s!=null?' · last wake took '+j.last_wake_s+' s':'');
  $('brainS').textContent=(j.brain_state||'?')+', on the '+(j.brain_place==='card'?'graphics card':'processor')+(j.brain_state==='asleep'&&j.brain_slept_at?' · asleep since '+hms(j.brain_slept_at):'')+(j.last_brain_wake_s!=null?' · last wake took '+j.last_brain_wake_s+' s':'');
- $('cacheS').textContent=j.cache_files+' lines, '+j.cache_mb+' of '+j.cache_cap_mb+' MB · '+j.cache_hits+' replays and '+j.cache_saves+' saves since she started';
+ $('cacheS').textContent=j.cache_files+' lines, '+j.cache_mb+' of '+j.cache_cap_mb+' MB · '+j.cache_hits+' replays and '+j.cache_saves+' saves since it started';
  }catch(e){if(!downSince)downSince=new Date();dot('#ff4d4d','the ship’s computer is not answering, since '+downSince.toTimeString().slice(0,8));$('diag').textContent='○ the ship’s computer is not answering'}}
 diag(); setInterval(diag,2000);
 $('rep').onclick=async()=>{const t=await (await fetch('/diag/report')).text();
@@ -2288,7 +2288,7 @@ $('rep').onclick=async()=>{const t=await (await fetch('/diag/report')).text();
  catch(e){const a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();document.execCommand('copy');a.remove();st.textContent='diagnostic report copied'}};
 function fmt(s){s=Math.floor(s||0);return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')}
 async function liveHold(on){try{if(on){if(!PAUSED){await post('/pause',{out:'speakers'});LIVEHELD=true}}
- else if(LIVEHELD){LIVEHELD=false;await post('/resume',{out:'speakers'})}}catch(e){}}   // her live voice waits while a replay plays, then carries on
+ else if(LIVEHELD){LIVEHELD=false;await post('/resume',{out:'speakers'})}}catch(e){}}   // the ship’s live voice waits while a replay plays, then carries on
 function plStop(){if(PLID!==null&&!PL.paused){POS[PLID]=PL.currentTime;PL.pause()}}
 async function plPlay(id,fromStart){if(PLID===id&&!PL.paused){plStop();await liveHold(false);acts();return}
  plStop();if(PLID!==id){PLID=id;await new Promise(r=>{PL.onloadedmetadata=r;PL.onerror=r;PL.src='/clip/'+id+'.wav'})}
@@ -2310,9 +2310,9 @@ async function acts(){try{const j=await (await fetch('/activity')).json();const 
   if(det)s.appendChild(document.createTextNode(det));
   tr.title=a.text||a.preview||'';tr.style.cursor='pointer';tr.onclick=()=>{OPEN.has(a.id)?OPEN.delete(a.id):OPEN.add(a.id);acts()};
   const pc=tr.insertCell();if(a.has_clip){const on=PLID===a.id&&!PL.paused,at=POS[a.id];const pb=document.createElement('button');pb.textContent=on?'\u23f8':(at?'\u25b6 '+fmt(at):'\u25b6');
-   pb.title=on?'pause it: \u25b6 then carries on from here':(at?'carry on from '+fmt(at):'play it again here, in the page (her live voice waits meanwhile)');pb.style.padding='2px 8px';pb.onclick=e=>{e.stopPropagation();plPlay(a.id,false)};pc.appendChild(pb);
+   pb.title=on?'pause it: \u25b6 then carries on from here':(at?'carry on from '+fmt(at):'play it again here, in the page (the ship’s live voice waits meanwhile)');pb.style.padding='2px 8px';pb.onclick=e=>{e.stopPropagation();plPlay(a.id,false)};pc.appendChild(pb);
    if(at&&!on){const rb=document.createElement('button');rb.textContent='\u21ba';rb.title='from the start';rb.style.padding='2px 6px';rb.onclick=e=>{e.stopPropagation();plPlay(a.id,true)};pc.appendChild(rb)}}
-  if(a.state==='skipped'&&(a.pieces||[]).some(p=>p.state!=='done')){const xb=document.createElement('button');xb.textContent='\u293c rest';xb.title='say the rest, from the sentence where she stopped';xb.style.padding='2px 6px';
+  if(a.state==='skipped'&&(a.pieces||[]).some(p=>p.state!=='done')){const xb=document.createElement('button');xb.textContent='\u293c rest';xb.title='say the rest, from the sentence where it stopped';xb.style.padding='2px 6px';
    xb.onclick=e=>{e.stopPropagation();post('/say_rest',{id:a.id}).then(()=>{st.textContent='saying the rest of line '+a.id;acts()})};pc.appendChild(xb)}
   if(OPEN.has(a.id)){const d=t.insertRow().insertCell();d.colSpan=6;d.style.color='#e8e6dc';const ps=a.pieces||[];
    if(!ps.length)d.textContent=a.text||a.preview||'';
@@ -2337,10 +2337,10 @@ async function loadCfg(){try{const r=await fetch('/config');if(!r.ok){$('cst').t
  $('amdnote').style.display=C.brain_build==='vulkan'?'':'none';$('amdvoicenote').style.display=C.mode==='amd'?'':'none';
  fill('c_reply_tokens',[[100,'short'],[150,'medium'],[300,'long']],C.reply_tokens==null?150:C.reply_tokens);
  fill('c_guest_level',[['off','off: never a guest'],['asked','asked: only when a line names one'],['sometimes','sometimes: about one play in five'],['often','often: about one play in two']],C.guest_level||'asked');
- fill('c_guest_volume',[[50,'50%'],[70,'70%'],[85,'85%'],[100,'100%, as loud as her']],C.guest_volume==null?100:C.guest_volume);
+ fill('c_guest_volume',[[50,'50%'],[70,'70%'],[85,'85%'],[100,'100%, as loud as its own voice']],C.guest_volume==null?100:C.guest_volume);
  fill('c_frame',[['full','full: who, task, request, then the message'],['short','short: who, then the message'],['off','off: the message only']],C.frame||'full');
  fill('c_delivery',[['off','off: only the sounds you ask for'],['a little','a little'],['a lot','a lot']],C.delivery||'off');
- fill('c_keep_on_disk',[['off','off: memory only, gone at a restart'],['history','her lines and chat, to files'],['all','her lines and chat, and this page’s choices']],C.keep_on_disk||'off');
+ fill('c_keep_on_disk',[['off','off: memory only, gone at a restart'],['history','its lines and chat, to files'],['all','its lines and chat, and this page’s choices']],C.keep_on_disk||'off');
  KEEP=C.keep_on_disk||'off';if(KEEP==='all')fetch('/page').then(r=>r.json()).then(j=>{const p=j.page||{};for(const k of SR)if(p[k]!=null)$(k).value=p[k];if(p.ca!=null)$('ca').checked=!!p.ca}).catch(()=>{});
  const O=C.optins||{};$('op_voice_play').checked=O.voice_play===true;$('op_seed_stash').checked=O.seed_stash===true;$('op_guest_voices').checked=O.guest_voices===true;vp(O.voice_play===true);gvshow(O.guest_voices===true);$('ost').textContent=j.stash_ready?'':'The Seed Stash has not shipped yet: its switch is ready for it.';
  for(const mo of ch.moods){const o=document.createElement('option');o.value=o.textContent=mo;$('mo').appendChild(o)}
@@ -2354,7 +2354,7 @@ function quietSave(){const a=$('c_qa').value,b=$('c_qb').value;if(a==='off'&&b==
 $('c_qa').addEventListener('change',quietSave);$('c_qb').addEventListener('change',quietSave);
 loadCfg();
 for(const n of ['voice_play','seed_stash','guest_voices'])$('op_'+n).addEventListener('change',()=>{const on=$('op_'+n).checked;saveCfg({optins:{[n]:on}});if(n==='voice_play')vp(on);if(n==='guest_voices')gvshow(on)});
-async function ctl(a,out){if(a==='cache_clear'&&!confirm('Clear all saved lines from the cache? She makes them again as she speaks.'))return;
+async function ctl(a,out){if(a==='cache_clear'&&!confirm('Clear all saved lines from the cache? It makes them again as it speaks.'))return;
  out.textContent='working...';const r=await post('/control',{action:a}),j=r.j;
  out.textContent=(j.done||j.error||'done')+(j.took_s!=null?' ('+j.took_s+' s)':'')+(j.id?' (line '+j.id+')':'');diag();acts()}
 for(const b of document.querySelectorAll('button[data-a]'))b.onclick=()=>ctl(b.dataset.a,$('kst'));
@@ -2366,7 +2366,7 @@ async function lab(){try{const j=await (await fetch('/palette')).json(),b=$('lab
  }catch(e){$('lst').textContent='the sound lab did not load'}}
 for(const b of document.querySelectorAll('button[data-try]'))b.onclick=()=>post('/lab/try',{level:b.dataset.try,whisper:$('wh').value}).then(r=>{$('lst').textContent=r.ok?(b.dataset.try+': '+r.j.text):('refused: '+(r.j.error||r.status));acts()});
 async function budget(){try{const j=await (await fetch('/budget')).json();
- $('budget').textContent='Her prompt budget: core '+(j.core==null?'not measured yet (app\\prompt_costs.py)':j.core)+' of a '+j.cap+'-token cap (her memory holds '+j.context+'); modules by need: '+(j.modules.length?j.modules.map(m=>m.name+' '+m.tokens+(m.measured?'':'~')+' ('+m.mode+')').join(', '):'none')+'. The rest is always free for your talk.'}catch(e){}}
+ $('budget').textContent='Its prompt budget: core '+(j.core==null?'not measured yet (app\\prompt_costs.py)':j.core)+' of a '+j.cap+'-token cap (its memory holds '+j.context+'); modules by need: '+(j.modules.length?j.modules.map(m=>m.name+' '+m.tokens+(m.measured?'':'~')+' ('+m.mode+')').join(', '):'none')+'. The rest is always free for your talk.'}catch(e){}}
 budget();
 let GVT=null;
 async function guests(){try{const r=await fetch('/guests');if(!r.ok)return;const g=await r.json();const box=$('guests');const ks=Object.keys(g);if(!ks.length){box.textContent='no guest has played yet';return}
@@ -2375,9 +2375,9 @@ async function guests(){try{const r=await fetch('/guests');if(!r.ok)return;const
 function gvshow(on){$('gvcard').style.display=on?'':'none';clearInterval(GVT);if(on){guests();GVT=setInterval(guests,10000)}}
 function vp(on){for(const e of document.querySelectorAll('.vp'))e.style.display=on?'':'none';if(on)lab()}
 function line(who,t){const d=document.createElement('div');d.style.margin='4px 0';d.textContent=who+': '+t;$('log').appendChild(d);$('log').scrollTop=1e9}
-async function chat(){const m=$('ci').value.trim(); if(!m){st.textContent='Type something first';return} line('You',m); $('ci').value=''; st.textContent='Nicole is thinking (her brain wakes first if it was asleep)';
+async function chat(){const m=$('ci').value.trim(); if(!m){st.textContent='Type something first';return} line('You',m); $('ci').value=''; st.textContent='Z is thinking (its brain wakes first if it was asleep)';
  const s=style();const r=await fetch('/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:m,whisper:s.whisper,mood:s.mood,intensity:s.intensity})}); const j=await r.json();
- if(r.ok){line('Nicole',j.reply); if(j.ran_long)line('Box','(she ran long; trimmed to her last full sentence)'); if(j.box)line('Box',j.box.split(String.fromCharCode(10))[0]); st.textContent=(j.missed&&j.missed.length)?('Nicole is speaking; she missed: '+j.missed.join(', ')):'Nicole is speaking'} else {st.textContent='refused: '+(j.error||r.status)}; acts()}
+ if(r.ok){line('Z',j.reply); if(j.ran_long)line('Box','(it ran long; trimmed to its last full sentence)'); if(j.box)line('Box',j.box.split(String.fromCharCode(10))[0]); st.textContent=(j.missed&&j.missed.length)?('Z is speaking; it missed: '+j.missed.join(', ')):'Z is speaking'} else {st.textContent='refused: '+(j.error||r.status)}; acts()}
 $('cs').onclick=chat; $('ci').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();chat()}});
 </script></body></html>"""
 
@@ -2446,7 +2446,7 @@ def serve(computer, port):
                     for r in lines:
                         r["has_clip"] = r["id"] in CLIPS
                 self.reply(200, {"lines": lines})
-            elif re.fullmatch(r"/clip/-?\d+\.wav", self.path):   # the ▶ on her page: her line again, in the page
+            elif re.fullmatch(r"/clip/-?\d+\.wav", self.path):   # the ▶ on its page: its line again, in the page
                 data = CLIPS.get(int(self.path[6:-4]))
                 if data is None:
                     self.reply(404, {"error": "no clip"})
@@ -2459,7 +2459,7 @@ def serve(computer, port):
                 except (OSError, ValueError):
                     p = {}
                 self.reply(200, {"keep": keep_mode(), "page": page_clean(p)})
-            elif self.path == "/budget":   # the budget line on her page: her core, each module's cost and mode, the cap
+            elif self.path == "/budget":   # the budget line on its page: its core, each module's cost and mode, the cap
                 cap, mods = core.load_modules(core.MODULES_FILE)
                 try:
                     pc = json.load(open(os.path.join(core.NICOLE_DIR, "prompt-costs.json"), encoding="utf-8"))
@@ -2519,17 +2519,17 @@ def serve(computer, port):
                 if brain_local(computer.cfg) and not brain_up():   # asleep after brain_idle_s: woken for this message
                     brain_wake(computer.cfg)
                 try:
-                    out = computer.turn(msg)   # her seed, the box's action, the check, and (opted in) the performer
+                    out = computer.turn(msg)   # its seed, the box's action, the check, and (opted in) the performer
                 except Exception as e:
                     self.reply(502, {"error": "the brain is not answering: " + repr(e)[:160]})
                     return
                 reply = out["reply"]
                 spoken = style_text(reply, body.get("mood"), body.get("intensity"))   # the page's whisper and mood
                 w = str(body.get("whisper") or "off")
-                o = {"source": "chat", "cap": 1200, "ran_long": out["ran_long"], "tokens": out["tokens"]}   # her replies run past the 300 of a notice
+                o = {"source": "chat", "cap": 1200, "ran_long": out["ran_long"], "tokens": out["tokens"]}   # its replies run past the 300 of a notice
                 computer.box.say(computer.voice, spoken, whisper=w == "on" or (w == "quiet" and computer.quiet_now()), casual=True, opts=o)
                 act(o.get("id"), ran_long=out["ran_long"], tokens=out["tokens"], modules=out.get("modules"), left_out=out.get("left_out"))
-                keep_chat(msg, reply, o.get("id"))   # «Keep on disk» (off by default): the exchange goes to her chat file too
+                keep_chat(msg, reply, o.get("id"))   # «Keep on disk» (off by default): the exchange goes to its chat file too
                 self.reply(200, {"reply": reply, "voice": computer.voice, "missed": out["missed"], "ran_long": out["ran_long"], "tokens": out["tokens"],
                                  "box": (re.sub(r"^Box:\s*", "", out["note"].split("\n")[0])[:300] if out.get("acted") else "")})
             elif self.path == "/request":
@@ -2552,7 +2552,7 @@ def serve(computer, port):
                 g.setdefault(v, {"first": now_iso(), "uses": 0}).update(state=st, set_at=now_iso())
                 guests_save(g)
                 self.reply(200, {"saved": {v: g[v]}})
-            elif self.path in ("/pause", "/resume"):   # the page's Pause and Resume: her place is kept to a tenth of a second
+            elif self.path in ("/pause", "/resume"):   # the page's Pause and Resume: its place is kept to a tenth of a second
                 pl = computer.box.player
                 if self.path == "/pause":
                     pl.hold_at = time.time()
@@ -2571,7 +2571,7 @@ def serve(computer, port):
                     json.dump(p, fh, ensure_ascii=False)
                 os.replace(tmp, PAGE_CFG)
                 self.reply(200, {"saved": True, "page": p})
-            elif self.path == "/say_rest":   # a line stopped by mistake: the rest of it, from the sentence where she stopped
+            elif self.path == "/say_rest":   # a line stopped by mistake: the rest of it, from the sentence where it stopped
                 try:
                     r = rest_of(int(body.get("id") or 0))
                 except (TypeError, ValueError):
@@ -2639,12 +2639,12 @@ def main(argv=None):
     if INSTANCE["lock"] is None:
         print(f"another ship's computer holds port {a.port} (running or still loading); this start exits", flush=True)
         return 3
-    try:   # she is idle most of the time, so Above Normal costs nothing then, and she comes first when she speaks
+    try:   # it is idle most of the time, so Above Normal costs nothing then, and it comes first when it speaks
         ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x00008000)
     except Exception:
         pass
     mode = cfg.get("mode")
-    eng = Engines(cpu=a.cpu or mode in ("cpu", "cpu-full"), cpu_full=(mode == "cpu-full" and not a.cpu), fallback_cpu=(mode == "amd"))   # cpu-full: her acted voice on the processor
+    eng = Engines(cpu=a.cpu or mode in ("cpu", "cpu-full"), cpu_full=(mode == "cpu-full" and not a.cpu), fallback_cpu=(mode == "amd"))   # cpu-full: the ship’s acted voice on the processor
     print("engines", json.dumps(eng.info), flush=True)
     if eng.cbox is None:
         STATS["voice_state"] = "plain voice only"

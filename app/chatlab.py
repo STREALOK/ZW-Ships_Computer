@@ -1,19 +1,19 @@
-"""chatlab.py - ZW Ship's Computer: Nicole's conversation tested in text, with no audio at all.
+"""chatlab.py - ZW Ship's Computer: Z's conversation tested in text, with no audio at all.
 
-It runs her brain exactly as her ship's computer does (nicole_core.nicole_turn: her seed, her modules, every filter), but
-nothing is spoken, nothing is queued, her page's chat and history are never touched, and no action is taken (her shelf,
+It runs its brain exactly as its ship's computer does (nicole_core.nicole_turn: its seed, its modules, every filter), but
+nothing is spoken, nothing is queued, its page's chat and history are never touched, and no action is taken (its shelf,
 memory and settings actions are switched off here unless --actions is given).
 
-Every turn keeps every stage (the trace): what was sent and which modules went in, her brain's raw words, each check, the
+Every turn keeps every stage (the trace): what was sent and which modules went in, its brain's raw words, each check, the
 retry, and the reply after each filter. So a fault names the stage where it starts.
 
 Both directions:
-  - how to ask her: the cases hold several phrasings of one intent (a «group»); the tally shows which phrasing works best;
-  - how she answers: each reply is measured (words, sounds, on topic, talks about it or does it).
+  - how to ask it: the cases hold several phrasings of one intent (a «group»); the tally shows which phrasing works best;
+  - how it answers: each reply is measured (words, sounds, on topic, talks about it or does it).
 
-Commands (with the kit's own python, runtime\\venv\\Scripts\\python.exe; her brain must be up, or it is woken as she wakes it):
-  chat "<message>"                      one turn as from her page; every stage printed
-  request "<text>" [--from CHAT]        one chat's request, worded as she words it (nicole_core.request_turn)
+Commands (with the kit's own python, runtime\\venv\\Scripts\\python.exe; its brain must be up, or it is woken as the ship’s computer wakes it):
+  chat "<message>"                      one turn as from its page; every stage printed
+  request "<text>" [--from CHAT]        one chat's request, worded as it words it (nicole_core.request_turn)
   run [--cases FILE] [--only a,b] [--repeat N]
                                         every case; one line per turn in lab\\chat-runs\\<time>.jsonl, a tally beside it
   tally [RUN.jsonl]                     the tally of a run (the newest by default)
@@ -39,7 +39,7 @@ def _cfg():
 
 
 def _brain_reply(messages, max_tokens=240, temperature=0.9, timeout=90, info=None):
-    """her brain, called as the ship's computer calls it (local or GitHub, as config\\install.json says)"""
+    """its brain, called as the ship's computer calls it (local or GitHub, as config\\install.json says)"""
     text, finish, tokens = sc.Computer.brain_call(types.SimpleNamespace(cfg=_cfg()), messages, max_tokens)
     if info is not None:
         info.update(finish=finish, tokens=tokens, max_tokens=max_tokens, raw=text)
@@ -65,7 +65,7 @@ def _brain_wake():
     return sc.brain_wake(cfg)
 
 
-# the names the lab reads (it began beside the maker's own box): her text helpers, her brain, her folders
+# the names the lab reads (it began beside the maker's own box): its text helpers, its brain, its folders
 sb = types.SimpleNamespace(**{k: getattr(core, k) for k in dir(core) if not k.startswith("_")})
 sb.LANE, sb.COMPUTER_CFG, sb.Box, sb.Player = sc.ROOT, sc.CFG, sc.Box, sc.Player
 sb.brain_reply, sb.ask_nicole, sb.brain_wake = _brain_reply, _ask_nicole, _brain_wake
@@ -78,7 +78,7 @@ SOUND_TAG = re.compile(r"\[([a-z ]{2,30})\]")
 
 
 def stand_in(cfg_path=None):
-    """her box's settings as a read-only stand-in computer: ask_nicole reads its cfg (her replies' length, the delivery
+    """its box's settings as a read-only stand-in computer: ask_nicole reads its cfg (its replies' length, the delivery
     level), and nothing else of it; nothing is ever written back"""
     try:
         cfg = json.load(open(cfg_path or sb.COMPUTER_CFG, encoding="utf-8"))
@@ -88,7 +88,7 @@ def stand_in(cfg_path=None):
 
 
 def no_actions():
-    """her shelf, memory and settings actions off for the lab: the words are tested, never the deeds"""
+    """its shelf, memory and settings actions off for the lab: the words are tested, never the deeds"""
     core.intent_of = sb.intent_of = lambda *a, **k: None
 
 
@@ -129,7 +129,7 @@ def score(case, msg, reply):
 
 
 def one_turn(case, computer=None):
-    """one case through her brain, with every stage kept; returns the record of the turn"""
+    """one case through its brain, with every stage kept; returns the record of the turn"""
     mode = case.get("mode", "page")
     msg = sb.request_turn(case.get("from") or "Chat lab", case["text"]) if mode == "request" else case["text"]
     hist = [dict(m) for m in case.get("history") or []] if mode == "page" else None
@@ -170,7 +170,7 @@ def load_cases(path=None, only=None):
 
 
 def tally(rows):
-    """pass rate per case, per group (which phrasing of one intent works best) and per check; her replies' measures"""
+    """pass rate per case, per group (which phrasing of one intent works best) and per check; its replies' measures"""
     by_case, by_group, by_check = {}, {}, {}
     for r in rows:
         by_case.setdefault(r["case"], []).append(r["pass"])
@@ -257,7 +257,7 @@ def selftest():
     ok &= r["pass"] and r["trace"].get("first_raw") == "Captain, the guest voices are ready." and "after_perform" in r["trace"]
     ok &= "sent" in r["trace"] and "modules" in r["trace"] and r["msg"].startswith("(A request from the build chat.")
     canned["texts"] = ['Uhmmm... "Ava and Benny\'s laughs fill the air as they share their silliest stories."'] * 2
-    r = one_turn(req, stand_in("nonexistent.json"))   # off topic twice: the retry was asked, then her box said the message plainly
+    r = one_turn(req, stand_in("nonexistent.json"))   # off topic twice: the retry was asked, then its box said the message plainly
     ok &= r["pass"] and r["trace"].get("fallback_request") is True and "retry_raw" in r["trace"] and where_it_went_wrong(r) == "first_raw"
     ok &= "guest voices are ready" in r["reply"].lower()
     canned["texts"] = ["Box: Ready with pleasure!", "Commander, the guest voices are ready for you."]
@@ -272,7 +272,7 @@ def selftest():
     canned["texts"] = ["Ava and Benny laugh.", RuntimeError("the brain timed out")]     # a failed retry: the turn goes on
     r = one_turn(req, stand_in("nonexistent.json"))
     ok &= r["error"] is None and bool(r["trace"].get("retry_error")) and r["trace"].get("fallback_request") is True
-    page = {"id": "t-page", "mode": "page", "text": "Hi Nicole, how are you?"}
+    page = {"id": "t-page", "mode": "page", "text": "Hi Z, how are you?"}
     canned["texts"] = ["Let's dive into your request."] * 2
     r = one_turn(page, stand_in("nonexistent.json"))
     ok &= r["checks"]["does_it"] is False and r["first_fail"] == "does_it"
@@ -298,7 +298,7 @@ def main():
     ap.add_argument("--cases")
     ap.add_argument("--only")
     ap.add_argument("--repeat", type=int, default=1)
-    ap.add_argument("--actions", action="store_true", help="let her shelf, memory and settings actions run (off by default)")
+    ap.add_argument("--actions", action="store_true", help="let its shelf, memory and settings actions run (off by default)")
     ap.add_argument("--selftest", action="store_true")
     a = ap.parse_args()
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")

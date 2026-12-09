@@ -1,11 +1,11 @@
-"""chatlab_mcp.py - ZW Ship's Computer: the chat lab as an MCP server, so a chat can test Nicole's conversation by tool call.
+"""chatlab_mcp.py - ZW Ship's Computer: the chat lab as an MCP server, so a chat can test Z's conversation by tool call.
 
-Text only: her brain runs exactly as in her ship's computer (chatlab.py, nicole_core.nicole_turn); nothing is spoken, nothing
-is queued, her page's chat is never touched, and no action is taken.
+Text only: its brain runs exactly as in its ship's computer (chatlab.py, nicole_core.nicole_turn); nothing is spoken, nothing
+is queued, its page's chat is never touched, and no action is taken.
 
 Transport: MCP over stdio, newline-delimited JSON-RPC 2.0, written here with no package to install. Tools:
-  nicole_chat       {message, history?}        one turn as from her page: her reply, the checks, every stage
-  nicole_request    {text, from?}              one chat's request, worded as she words it
+  nicole_chat       {message, history?}        one turn as from its page: its reply, the checks, every stage
+  nicole_request    {text, from?}              one chat's request, worded as it words it
   nicole_run_cases  {only?, repeat?}           the case file (lab\\chat-cases.jsonl): a tally, and the run's file
 
 It is registered nowhere. Registering it is your call; in a project's .mcp.json it would read:
@@ -20,15 +20,15 @@ sys.path.insert(0, HERE)
 PROTOCOL = "2025-06-18"
 
 TOOLS = [
-    {"name": "nicole_chat", "description": "One turn with Nicole as from her page, in text only (no audio, no actions). Returns her reply, "
-     "each check (pass or fail), her reply's measures and every stage of the turn (what was sent, her brain's raw words, the retry, each filter).",
+    {"name": "nicole_chat", "description": "One turn with Z as from its page, in text only (no audio, no actions). Returns its reply, "
+     "each check (pass or fail), its reply's measures and every stage of the turn (what was sent, its brain's raw words, the retry, each filter).",
      "inputSchema": {"type": "object", "properties": {"message": {"type": "string"}, "history": {"type": "array", "items": {"type": "object"},
                      "description": "earlier turns, [{role, content}], oldest first"}}, "required": ["message"]}},
-    {"name": "nicole_request", "description": "One chat's request to Nicole, worded as her box words it, in text only. Returns her reply, "
+    {"name": "nicole_request", "description": "One chat's request to Z, worded as its box words it, in text only. Returns its reply, "
      "the checks (on topic, does it, not filler, asked parts) and every stage.",
      "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}, "from": {"type": "string", "description": "the asking chat's name"}},
                      "required": ["text"]}},
-    {"name": "nicole_run_cases", "description": "Run the chat lab's case file (or some of it) through Nicole in text only; returns the tally "
+    {"name": "nicole_run_cases", "description": "Run the chat lab's case file (or some of it) through Z in text only; returns the tally "
      "(per case, per phrasing group, per check, the bad stages) and the run file's path. Takes a few seconds a turn.",
      "inputSchema": {"type": "object", "properties": {"only": {"type": "string", "description": "case ids, comma-separated"},
                      "repeat": {"type": "integer", "minimum": 1, "maximum": 10}}}},
@@ -95,7 +95,7 @@ def handle(msg):
 
 def serve():
     out = sys.stdout
-    sys.stdout = sys.stderr   # anything her code prints goes to stderr; stdout carries only the protocol
+    sys.stdout = sys.stderr   # anything its code prints goes to stderr; stdout carries only the protocol
     for line in sys.stdin:
         line = line.strip()
         if not line:

@@ -1,14 +1,14 @@
-"""optin.py - ZW Ship's Computer: her opt-ins, each off unless you choose it.
-  voice_play   her voice-play library: the sound palette (nicole\\SOUNDS.md), the performer (sound tags, stretched words,
-               «emphasis») and the Sound lab on her page
-  seed_stash   the Seed Stash: a starter for small local models (nicole\\seed-stash\\), read into her seed
+"""optin.py - ZW Ship's Computer: its opt-ins, each off unless you choose it.
+  voice_play   the ship’s voice-play library: the sound palette (nicole\\SOUNDS.md), the performer (sound tags, stretched words,
+               «emphasis») and the Sound lab on its page
+  seed_stash   the Seed Stash: a starter for small local models (nicole\\seed-stash\\), read into its seed
   guest_voices guest voices in play: another voice may say a play line, then names itself (config\\guests.json)
-Try her plain first, then add one at a time, so you notice what each one changes.
+Try it plain first, then add one at a time, so you notice what each one changes.
 Use: optin.py                 shows each one and asks (Enter keeps it as it is)
      optin.py voice_play on   or off; the same for seed_stash
      optin.py --list | --selftest | --help
-The switch is saved in config\\computer.json (the same one her page's Opt-ins card sets); a running ship's computer takes
-it at her next start, her page's switch at once. Turning one off only stops reading its files: it removes nothing.
+The switch is saved in config\\computer.json (the same one its page's Opt-ins card sets); a running ship's computer takes
+it at its next start, its page's switch at once. Turning one off only stops reading its files: it removes nothing.
 Made by Rook and Claudia, 2026.
 """
 import os, sys
@@ -67,12 +67,12 @@ def main(argv):
         return 0
     if len(argv) == 2 and argv[1] in ("on", "off"):
         d = set_one(argv[0], argv[1] == "on")
-        print(f"{argv[0]}: {argv[1]}" + ("" if d else " (it already was)") + ". She takes it at her next start; her page's switch works at once.")
+        print(f"{argv[0]}: {argv[1]}" + ("" if d else " (it already was)") + ". It takes it at its next start; its page's switch works at once.")
         return 0
     if argv:
         print(__doc__)
         return 1
-    print("Her opt-ins, each off unless you choose it. Try her plain first, then add one at a time.\n")
+    print("Its opt-ins, each off unless you choose it. Try it plain first, then add one at a time.\n")
     o = current()
     show(o)
     for k in core.OPTINS:
@@ -81,7 +81,7 @@ def main(argv):
             set_one(k, a.startswith("y"))
     print()
     show(current())
-    print("\nShe takes these at her next start (STOP.bat, then START.bat); her page's Opt-ins card switches at once.")
+    print("\nIt takes these at its next start (STOP.bat, then START.bat); its page's Opt-ins card switches at once.")
     return 0
 
 

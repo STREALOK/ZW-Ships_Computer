@@ -73,7 +73,101 @@ COMPUTER_CFG = CFG
 HISTORY_DIR = os.path.join(LOGS, "history")              # «Keep on disk» (off by default): its lines and chat, one file a day
 PAGE_CFG = os.path.join(ROOT, "config", "page.json")     # the page's own choices, with «Keep on disk: all»
 PAGE_KEYS = ("wh", "mo", "in", "pa", "va", "al", "ca", "o")
-CLIPS = collections.OrderedDict()   # the audio of its last 40 lines, for the ▶ on its page; memory only, never a file
+CLIPS = collections.OrderedDict()   # the audio of its last 40 lines, for the ▶ on its page; in memory, and each line also saved in clips-generated
+CLIPS_DIR = os.path.join(ROOT, "clips-generated")   # every line's audio, saved at generation, beside its install
+CLIP_TRIM = {"at": 0.0}
+
+
+def clips_cap_gb():
+    """the size line for the saved clips (config clips_cap_gb, 2 GB until set)"""
+    try:
+        return max(0.0, float(json.load(open(COMPUTER_CFG, encoding="utf-8")).get("clips_cap_gb") or 2.0))
+    except (OSError, ValueError, TypeError):
+        return 2.0
+
+
+def clips_trim(cap_gb=None, folder=None):
+    """past the size line the oldest saved clips move to <folder>/history/<day>/, never deleted (his call 17); how many moved (selftested)"""
+    folder = folder or CLIPS_DIR
+    cap = (clips_cap_gb() if cap_gb is None else float(cap_gb)) * 2 ** 30
+    files = []
+    for dp, dns, fns in os.walk(folder):
+        dns[:] = [d for d in dns if d != "history"]
+        files += [os.path.join(dp, f) for f in fns if f.endswith(".wav")]
+    files.sort(key=os.path.getmtime)
+    total, moved = sum(os.path.getsize(f) for f in files), 0
+    while files and total > cap:
+        f = files.pop(0)
+        total -= os.path.getsize(f)
+        dst = os.path.join(folder, "history", os.path.basename(os.path.dirname(f)))
+        os.makedirs(dst, exist_ok=True)
+        os.replace(f, os.path.join(dst, os.path.basename(f)))
+        moved += 1
+    return moved
+
+
+def clip_save(line_id, data, folder=None):
+    """a line's WAV into <folder>/<day>/<time>-<id>.wav and its index; never in a selftest run unless a folder is given; the path"""
+    if line_id is None or (folder is None and "--selftest" in sys.argv):
+        return None
+    folder = folder or CLIPS_DIR
+    day = os.path.join(folder, datetime.date.today().isoformat())
+    try:
+        os.makedirs(day, exist_ok=True)
+        p = os.path.join(day, f"{datetime.datetime.now():%H%M%S}-{line_id}.wav")
+        with open(p + ".part", "wb") as fh:
+            fh.write(data)
+        os.replace(p + ".part", p)
+        with ACT_LOCK:
+            rec = dict(ACTIVITY.get(line_id) or {})
+        with open(os.path.join(folder, "index.jsonl"), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"ts": now_iso(), "id": line_id, "path": p, "source": rec.get("source"), "voice": rec.get("voice"),
+                                 "preview": rec.get("preview")}, ensure_ascii=False) + "\n")
+        if time.time() - CLIP_TRIM["at"] > 3600:   # the size line, at the first save after a start and once an hour
+            CLIP_TRIM["at"] = time.time()
+            clips_trim(folder=folder)
+        return p
+    except OSError as e:
+        STATS["errors"].append(f"{datetime.datetime.now():%H:%M:%S} clip not saved: {e!r:.80}")
+        return None
+
+
+def clips_view(folder=None):
+    """the saved clips for his page: count, size, the size line, history (selftested by its shape)"""
+    folder = folder or CLIPS_DIR
+    live, hist = [], []
+    for dp, dns, fns in os.walk(folder):
+        (hist if os.path.join(folder, "history") in dp else live).extend(os.path.join(dp, f) for f in fns if f.endswith(".wav"))
+    mb = lambda fs: round(sum(os.path.getsize(f) for f in fs) / 2 ** 20, 1)
+    return {"folder": folder, "files": len(live), "mb": mb(live), "history_files": len(hist), "history_mb": mb(hist), "cap_gb": clips_cap_gb()}
+
+
+def open_known(body, run=True):
+    """the 📂 buttons (his call 11): a line's saved clip, one of his clip buttons' files, or a known folder, opened in Explorer with
+    the file selected; a path from the page alone is never opened; (code, reply) (selftested)"""
+    known = {"generated": CLIPS_DIR, "cache": CACHE_DIR, "callouts": CALLOUTS_DIR}
+    p = None
+    if "id" in body and str(body.get("id")).lstrip("-").isdigit():
+        with ACT_LOCK:
+            p = (ACTIVITY.get(int(body["id"])) or {}).get("clip_path")
+    elif body.get("folder") in known:
+        p = known[body["folder"]]
+    if not p:
+        return 404, {"error": "no saved clip or folder by that name"}
+    p = os.path.abspath(p)
+
+    def inside(r):
+        try:
+            return os.path.commonpath([p, os.path.abspath(r)]) == os.path.abspath(r)
+        except ValueError:   # another drive is outside too
+            return False
+    if not any(inside(r) for r in known.values()):
+        return 403, {"error": "outside the known folders"}
+    if not os.path.exists(p):
+        return 404, {"error": "the file is gone: " + os.path.basename(p)}
+    if run:
+        subprocess.Popen(f'explorer /select,"{p}"' if os.path.isfile(p) else f'explorer "{p}"')
+    return 200, {"opened": p}
 LLAMA = os.path.join(ROOT, "runtime", "llama", "llama-server.exe")   # an earlier install's shared folder, still read
 LLAMA_BUILDS = ("cuda", "vulkan", "cpu")   # each llama.cpp build in its own folder, so a switch never overwrites another
 
@@ -288,6 +382,19 @@ def selftest():
     act(-1, state="spoken", done_ms=10)
     ok &= ACTIVITY[-1]["state"] == "spoken" and ACTIVITY[-1]["preview"] == "Hi" and now_line() == "Now: quiet, and ready."
     ACTIVITY.pop(-1, None)
+    import tempfile as _tf   # slice 1: saved clips, the size line, the known folders (9 Dec 2026)
+    _cd = _tf.mkdtemp()
+    _p = clip_save(-7, b"RIFF0000WAVEdata", folder=_cd)
+    ok &= bool(_p) and os.path.exists(_p) and len(open(os.path.join(_cd, "index.jsonl"), encoding="utf-8").read().splitlines()) == 1
+    ok &= clip_save(-7, b"x") is None   # a selftest run never writes to his folder
+    ok &= clips_trim(cap_gb=0, folder=_cd) == 1 and clips_view(_cd)["files"] == 0 and clips_view(_cd)["history_files"] == 1
+    ACTIVITY[-8] = {"id": -8, "clip_path": os.path.join(os.environ.get("WINDIR", "C:\\Windows"), "notepad.exe")}
+    ok &= open_known({"id": -8}, run=False)[0] == 403 and open_known({"folder": "nowhere"}, run=False)[0] == 404
+    ok &= open_known({"path": "C:/"}, run=False)[0] == 404   # a bare path is never taken
+    ACTIVITY.pop(-8, None)
+    _pc = os.path.join(_cd, "parts.json")   # its parts switches
+    ok &= parts_set("brain", False, cfg=_pc)[0] == 200 and parts_view(None, cfg=_pc)["brain"]["on"] is False and parts_view(None, cfg=_pc)["sounds"]["installed"] is True
+    ok &= parts_set("brain", True, cfg=_pc)[0] == 200 and parts_view(None, cfg=_pc)["brain"]["on"] is True and parts_set("nope", True, cfg=_pc)[0] == 400
 
     class _M:
         dev = "cuda"
@@ -777,6 +884,41 @@ def page_clean(d):
     return out
 
 
+PARTS_CFG = os.path.join(ROOT, "config", "parts.json")   # the parts switched off on its page
+CALLOUTS_DIR = os.path.join(os.environ.get("LOCALAPPDATA", ""), "ZW-ShipsComputer")   # the Observatory plugin's callouts file lives here
+
+
+def parts_view(computer=None, cfg=None):
+    """each part on or off (the switch) and installed or not (found here) (selftested)"""
+    try:
+        off = set(json.load(open(cfg or PARTS_CFG, encoding="utf-8")).get("off") or [])
+    except (OSError, ValueError):
+        off = set()
+    try:
+        brain_cfg = json.dumps(json.load(open(COMPUTER_CFG, encoding="utf-8")).get("brain") or {})
+    except (OSError, ValueError):
+        brain_cfg = ""
+    inst = {"sounds": True, "brain": bool(glob.glob(os.path.join(ROOT, "models", "brain", "*.gguf"))) or "models.github.ai" in brain_cfg,
+            "elite": os.path.exists(os.path.join(CALLOUTS_DIR, "callouts.json"))}
+    return {p: {"installed": bool(inst[p]), "on": p not in off} for p in ("sounds", "brain", "elite")}
+
+
+def parts_set(part, on, cfg=None):
+    """one switch flipped; (code, reply) (selftested)"""
+    if part not in ("sounds", "brain", "elite"):
+        return 400, {"error": "no such part"}
+    cfg = cfg or PARTS_CFG
+    try:
+        off = set(json.load(open(cfg, encoding="utf-8")).get("off") or [])
+    except (OSError, ValueError):
+        off = set()
+    (off.discard if on else off.add)(part)
+    with open(cfg + ".part", "w", encoding="utf-8") as fh:
+        json.dump({"off": sorted(off)}, fh)
+    os.replace(cfg + ".part", cfg)
+    return 200, {"off": sorted(off)}
+
+
 def piece(line_id, i, **kw):
     """one piece of a line moves on: waiting, making, made, playing, done (for the page, word for word)"""
     with ACT_LOCK:
@@ -796,10 +938,16 @@ def clip_keep(line_id, played, cap=40):
     a = np.concatenate([np.asarray(p[0], dtype=np.float32) for p in played if p[1] == sr])
     buf = io.BytesIO()
     sf.write(buf, a, sr, format="WAV", subtype="PCM_16")
+    data = buf.getvalue()
     with ACT_LOCK:
-        CLIPS[line_id] = buf.getvalue()
+        CLIPS[line_id] = data
         while len(CLIPS) > cap:
             CLIPS.popitem(last=False)
+    p = clip_save(line_id, data)
+    if p:
+        with ACT_LOCK:
+            if line_id in ACTIVITY:
+                ACTIVITY[line_id]["clip_path"] = p
 
 
 def rest_of(line_id):
@@ -1683,7 +1831,7 @@ class Box:
             opts["id"] = next(LINE_IDS)
             words = untag(t)
             act(opts["id"], ts=now_iso(), state="waiting", source=opts.get("source") or opts.get("kind") or "line", out="speakers",
-                voice=voice, whisper=bool(whisper), preview=words[:50] + ("..." if len(words) > 50 else ""), chars=len(t))
+                voice=voice, whisper=bool(whisper), preview=t[:70] + ("..." if len(t) > 70 else ""), chars=len(t))   # the log keeps its tags
             self.q.put((voice, t, chime, whisper, casual, opts, time.perf_counter()))
         return self.q.qsize()
 
@@ -2158,77 +2306,90 @@ body{font-size:clamp(14px,calc(9px + .35vw),16px)}
 .card{border:1px solid #55534a;border-radius:10px;padding:10px 12px;background:#181816;margin-bottom:12px}
 h3{margin:0 0 6px;font-weight:500;font-size:15px}.small{font-size:12px;color:#9c9a92}
 .meter{height:8px;background:#2a2a27;border-radius:4px;overflow:hidden;margin:2px 0 6px}.meter>i{display:block;height:100%;width:0;background:#4da6ff}
-.kv{display:grid;grid-template-columns:auto minmax(0,1fr);gap:3px 10px;font-size:13px;margin-top:4px}.kv b{font-weight:500;color:#c2c0b6}
+.tabhide{display:none!important}#tabs button[aria-selected="true"]{border-color:#9b5de5;color:#e8e6dc}#tabs button.off{opacity:.45}#tabs button.missing::after{content:" \u25cf not installed";color:#ff4d4d;font-size:11px}body:not([data-tab="core"]) .wrap,body:not([data-tab="core"]) .rc{grid-template-columns:minmax(0,1fr)!important}body:not([data-tab="core"]) .rB{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:0 12px;align-items:start}.kv{display:grid;grid-template-columns:auto minmax(0,1fr);gap:3px 10px;font-size:13px;margin-top:4px}.kv b{font-weight:500;color:#c2c0b6}
 label.f{display:flex;flex-direction:column;gap:3px;flex:1;min-width:130px;font-size:12px;color:#9c9a92}label.f select{min-width:0;width:100%}
 table{width:100%;border-collapse:collapse;font-size:12px}td{padding:3px 4px;border-top:1px solid #2e2d29;vertical-align:top;overflow-wrap:anywhere}
-#acts{max-height:300px;overflow:auto}#acts td:nth-child(-n+3){white-space:nowrap}#log:empty{min-height:48px}.vb{max-width:2600px;margin:0 auto 12px;padding:14px 18px;border-radius:10px;font-size:clamp(16px,calc(10px + .5vw),22px);font-weight:600;color:#fff}</style></head><body><div id="vbanner" class="vb" style="display:none"></div><div id="cpunote" class="card small" style="display:none;max-width:2600px;margin:0 auto 12px"></div><div id="where" class="vb" style="display:none;background:transparent;border:1px solid #555;padding:10px 14px"><div id="wchips" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center"></div><div class="small" style="margin-top:6px">purple: the graphics card \u00b7 teal: the processor, by design or by your choice \u00b7 orange: the processor because the card is full, or the AMD card did not answer</div></div><div class="wrap"><div>
-<div class="card"><h3>How Z is doing</h3><div id="conn" class="small">connecting...</div>
+#acts{max-height:300px;overflow:auto}#acts td:nth-child(-n+3){white-space:nowrap}#log:empty{min-height:48px}.vb{max-width:2600px;margin:0 auto 12px;padding:14px 18px;border-radius:10px;font-size:clamp(16px,calc(10px + .5vw),22px);font-weight:600;color:#fff}</style></head><body><div id="vbanner" class="vb" style="display:none"></div><div id="cpunote" class="card small" style="display:none;max-width:2600px;margin:0 auto 12px"></div><div id="where" class="vb" style="display:none;background:transparent;border:1px solid #555;padding:10px 14px"><div id="wchips" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center"></div><div class="small" style="margin-top:6px">Colours show where it runs: purple = the graphics card \u00b7 teal = the processor, by your choice or set up that way \u00b7 orange = the processor because the card is full, or the AMD card did not answer</div></div><div id="tabs" role="tablist" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;max-width:2600px;margin:0 auto 12px"><button role="tab" data-tab="core">Core</button><button role="tab" data-tab="sounds">Sounds</button><button role="tab" data-tab="brain">Brain</button><button role="tab" data-tab="elite">Elite</button><span id="tabs_st" class="small" role="status"></span></div><div class="wrap"><div>
+<div class="card" data-tab="core"><h3>How Z is doing</h3><div id="conn" class="small" role="status" aria-live="polite">connecting...</div>
 <div id="diag" style="margin:6px 0 4px">checking how Z is doing...</div><div id="now" style="margin:4px 0 8px"></div>
 <div class="small">Graphics card memory: <span id="gpuT"></span></div><div class="meter"><i id="gpuM"></i></div>
 <div class="small">Memory (RAM): <span id="ramT"></span></div><div class="meter"><i id="ramM"></i></div>
-<div class="small">Pagefile (commit): <span id="pfT"></span></div><div class="meter"><i id="pfM"></i></div>
-<div class="kv"><b>The ship’s voice</b><span id="voiceS"></span><b>Its brain</b><span id="brainS"></span><b>Saved lines</b><span id="cacheS"></span></div>
+<div class="small">Pagefile (memory borrowed from disk): <span id="pfT"></span></div><div class="meter"><i id="pfM"></i></div>
+<div class="kv"><b>The ship’s voice</b><span id="voiceS"></span><b>Its brain (the small AI that writes its replies)</b><span id="brainS"></span><b>Saved lines</b><span id="cacheS"></span></div>
 <div class="row"><button id="rep">Copy diagnostic report</button></div></div>
-<div class="card"><h3>Direct line <span class="small">it says exactly what you type</span></h3>
+<div class="card" data-tab="core"><h3>Say it word for word <span class="small">it says exactly what you type</span></h3>
 <textarea id="t" placeholder="Type a line, Enter to speak (Shift+Enter for a new line)"></textarea>
 <div class="row"><select id="v"></select><button id="go">Speak</button><button id="sk">Skip</button><button id="pz" title="pause it on your speakers: Resume carries on from the same point">Pause</button></div>
 <div class="row"><label class="f">Whisper<select id="wh"><option value="off">off</option><option value="on">on</option><option value="quiet">in quiet hours</option></select></label>
 <label class="f">Mood<select id="mo"><option value="">none</option></select></label>
 <label class="f">Strength<select id="in"><option value="1">1, a touch</option><option value="2">2, every sentence</option><option value="3">3, all out</option></select></label></div>
 <div class="row"><label class="f">Pause after each sentence<select id="pa"><option value="0">none</option><option value="250">0.25 s</option><option value="500">0.5 s</option><option value="1000">1 s</option><option value="2000">2 s</option></select></label>
-<label class="f">Variety<select id="va"><option value="0.5">steady</option><option value="0" selected>its normal</option><option value="1.0">lively</option></select></label>
+<label class="f">Variety in its voice<select id="va"><option value="0.5">steady</option><option value="0" selected>its normal</option><option value="1.0">lively</option></select></label>
 <label class="f">Alarm before the line<select id="al"><option value="">none</option><option value="default">its alarm sound</option><option value="warm">warm</option><option value="deep">deep</option><option value="pulse">pulse</option><option value="bells">bells</option></select></label></div>
-<div class="row"><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="ca" style="width:auto"> Casual pace (longer pieces, fewer stops)</label></div>
+<div class="row"><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="ca" style="width:auto"> Casual pace (longer stretches, fewer pauses)</label></div>
 <div id="st">loading voices</div></div>
-<div class="card"><h3>Ask Z <span class="small">it understands, answers, acts, and plays with the ship’s voice</span></h3><div id="log" style="max-height:300px;overflow:auto;border:1px solid #55534a;border-radius:8px;padding:8px;font-size:13px"></div>
+<div class="card" data-tab="brain"><h3>Ask Z <span class="small">it understands, answers, does things, and can play with the ship’s voice</span></h3><div id="log" style="max-height:300px;overflow:auto;border:1px solid #55534a;border-radius:8px;padding:8px;font-size:13px"></div>
 <div class="row"><input id="ci" style="flex:1;font:inherit;color:inherit;background:#1f1f1d;border:1px solid #55534a;border-radius:8px;padding:8px" placeholder="Ask it anything, or ask it to play: a long uuuuhm, a sigh, a whisper..."><button id="cs">Send</button></div>
-<div class="small" style="margin-top:6px">Its replies use the whisper and mood set above, at its casual pace.</div></div>
+<div class="small" style="margin-top:6px">Its replies use the whisper and mood chosen here, at its casual pace.</div><div class="row"><label class="f">Whisper<select id="cwh"><option value="off">off</option><option value="on">on</option><option value="quiet">in quiet hours</option></select></label><label class="f">Mood<select id="cmo"><option value="">none</option></select></label></div><div id="chat_st" class="small" role="status" aria-live="polite" style="margin-top:6px"></div></div>
 </div><div class="rc"><div class="rA">
-<div class="card"><h3>Activity: where each line is</h3><div id="acts" class="small">no lines yet</div></div></div><div class="rB">
-<div class="card"><h3>Settings <span class="small">saved in its config, live at once</span></h3>
-<div class="row"><label class="f">The ship’s voice for notices and chat<select id="c_voice"></select></label></div>
+<div class="card" data-tab="core"><h3>What it has said, and what is waiting</h3><div id="acts" class="small">no lines yet</div><div id="acts_st" class="small" style="margin-top:4px"></div></div></div><div class="rB">
+<div class="card" data-tab="core"><h3>Core settings <span class="small">saved automatically; changes apply at once</span></h3>
+<div class="row"><label class="f">The ship’s voice for notices (alerts it reads out for you) and chat<select id="c_voice"></select></label></div>
 <div class="row"><label class="f">Quiet hours from<select id="c_qa"></select></label><label class="f">until<select id="c_qb"></select></label></div>
 <div class="row"><label class="f">In quiet hours, notices are<select id="c_quiet_mode"></select></label></div>
-<div class="row"><label class="f">Alarm sound<select id="c_alarm_sound"></select></label><button id="b_alarm">Test alarm</button></div>
-<div class="row"><label class="f">Its CPU sound (before a line in the ship’s processor voice)<select id="c_cpu_sound"></select></label><button id="b_cpusnd">Test it</button></div>
-<div class="row"><label class="f">Repeat guard: the same notice not again within<select id="c_cooldown_s"></select></label></div>
-<div class="row"><label class="f">The ship’s voice rests after<select id="c_idle_park_s"></select></label><label class="f">Its brain sleeps after<select id="c_brain_idle_s"></select></label></div>
-<div class="small" id="amdvoicenote" style="display:none;border:1px solid #9f1239;border-radius:8px;padding:8px;margin-top:8px">The ship’s voice on the AMD card (experimental): this install runs the ship’s acted voice on an AMD Radeon RX 6800 or 6900 series card (RDNA2), through AMD\u2019s ROCm build of PyTorch. It is untested on a real AMD card. If it sounds wrong, crackles or is slower than the processor, reinstall with -Voice acted to run it on the processor; if the card stops answering, it falls back to the processor by itself. AMD-TESTING.md in its folder lists the checks a tester can run.</div>
-<div class="small" id="amdnote" style="display:none;border:1px solid #9f1239;border-radius:8px;padding:8px;margin-top:8px">Its brain on an AMD card: this install found an AMD card and uses llama.cpp\u2019s Vulkan build for its brain. This setting is meant for AMD cards only. It could be tested only on an NVIDIA RTX card (Vulkan runs there too), never on an AMD card, so if its brain is slow or stops, set it back to the processor. On a PC with a built-in graphics chip as well, logs\\brain.log says which device Vulkan used.</div>
-<div class="row"><label class="f">Its brain lives on<select id="c_brain_gpu_layers"></select></label><button id="b_brainrs">Restart its brain now</button></div>
-<div class="row"><label class="f">Its replies (a longer one takes longer to make)<select id="c_reply_tokens"></select></label></div>
+<div class="row"><label class="f">Do not repeat the same notice within<select id="c_cooldown_s"></select></label></div>
+<div class="row"><label class="f">The ship’s voice sleeps after<select id="c_idle_park_s"></select></label></div>
 <div class="row"><label class="f">Who-said-it frame (before a chat\u2019s request)<select id="c_frame"></select></label></div>
-<div class="small" id="budget" style="margin-top:6px">its prompt budget: loading\u2026</div>
-<div class="row vp" style="display:none"><label class="f">Its delivery (sounds it adds on its own; the voice-play opt-in)<select id="c_delivery"></select></label></div>
 <div class="row"><label class="f">Keep on disk (its history and this page’s choices; off by default)<select id="c_keep_on_disk"></select></label></div>
-<div class="small">Files: logs\\history in its folder (its lines and chat, one file a day) and config\\page.json. Audio is never saved; its settings above are always saved.</div>
-<div id="cst" class="small" style="margin-top:6px"></div></div>
-<div class="card"><h3>Controls</h3>
-<div class="row"><button data-a="park">Rest the ship’s voice now</button><button data-a="wake">Wake the ship’s voice now</button></div>
+<div class="small">Text history (with Keep on disk): logs\\history in its folder (its lines and chat, one file a day) and config\\page.json. Every line\u2019s audio is saved in clips-generated in its folder; past the size line the oldest move to its history folder, never deleted. Its settings above are always saved.</div><div class="row" id="folders"><button data-open="generated">📂 Saved clips</button><button data-open="cache">📂 The voice cache</button><span id="clips_sz" class="small"></span></div>
+<div id="cst" class="small cardst" role="status" style="margin-top:6px"></div></div>
+<div class="card" data-tab="core"><h3>Voice controls</h3>
+<div class="row"><button data-a="park">Put the ship’s voice to sleep now (frees memory)</button><button data-a="wake">Wake the ship’s voice now</button></div>
+<div class="row"><button data-a="test_line">Test line</button><button data-a="cache_clear">Forget saved lines</button></div>
+<div class="row gpuonly"><button data-a="voice_cpu">Move the ship’s voice to the processor</button><button data-a="voice_gpu">Back to the graphics card</button></div>
+<div id="kst" class="small cardst" role="status" style="margin-top:6px"></div></div>
+<div class="card" data-tab="core" id="parts_card"><h3>Parts <span class="small">switch a part off to grey its tab; a part that is not installed shows a red mark</span></h3>
+<div class="row"><label><input type="checkbox" id="part_sounds" style="width:auto"> Sounds</label> <label><input type="checkbox" id="part_brain" style="width:auto"> Brain</label> <label><input type="checkbox" id="part_elite" style="width:auto"> Elite</label></div>
+<div id="parts_st" class="small cardst" role="status" style="margin-top:6px"></div></div>
+<div class="card" data-tab="sounds"><h3>Alarm and processor sound</h3>
+<div class="row"><label class="f">Alarm sound<select id="c_alarm_sound"></select></label><button id="b_alarm">Test alarm</button></div>
+<div class="row"><label class="f">Its processor sound (before a line in the ship’s processor voice)<select id="c_cpu_sound"></select></label><button id="b_cpusnd">Test it</button></div>
+<div class="small" id="amdvoicenote" style="display:none;border:1px solid #9f1239;border-radius:8px;padding:8px;margin-top:8px">The ship’s voice on the AMD card (experimental): this install runs the ship’s acted voice on an AMD Radeon RX 6800 or 6900 series card (RDNA2), through AMD\u2019s ROCm build of PyTorch. It is untested on a real AMD card. If it sounds wrong, crackles or is slower than the processor, reinstall with -Voice acted to run it on the processor; if the card stops answering, it falls back to the processor by itself. AMD-TESTING.md in its folder lists the checks a tester can run.</div>
+<div id="snd_st" class="small cardst" role="status" style="margin-top:6px"></div></div>
+<div class="card" data-tab="brain"><h3>Brain settings <span class="small">saved automatically; changes apply at once</span></h3>
+<div class="row"><label class="f">Its brain runs on<select id="c_brain_gpu_layers"></select></label><button id="b_brainrs">Restart its brain now</button></div>
+<div class="small" id="amdnote" style="display:none;border:1px solid #9f1239;border-radius:8px;padding:8px;margin-top:8px">Its brain on an AMD card: this install found an AMD card and uses llama.cpp\u2019s Vulkan build for its brain. This setting is meant for AMD cards only. It could be tested only on an NVIDIA RTX card (Vulkan runs there too), never on an AMD card, so if its brain is slow or stops, set it back to the processor. On a PC with a built-in graphics chip as well, logs\\brain.log says which device Vulkan used.</div>
+<div class="row"><label class="f">Its brain sleeps after<select id="c_brain_idle_s"></select></label></div>
+<div class="row"><label class="f">Reply length (longer replies take longer)<select id="c_reply_tokens"></select></label></div>
+<div class="row vp" style="display:none"><label class="f">Its own sounds (sighs and uhms it adds itself; the voice-play opt-in)<select id="c_delivery"></select></label></div>
+<div class="small" id="budget" style="margin-top:6px">working memory: loading\u2026</div>
 <div class="row"><button data-a="brain_sleep">Put its brain to sleep</button><button data-a="brain_wake">Wake its brain</button></div>
-<div class="row"><button data-a="test_line">Test line</button><button data-a="cache_clear">Clear the line cache</button></div>
-<div class="row gpuonly"><button data-a="voice_cpu">The ship’s voice to the processor</button><button data-a="voice_gpu">Back to the graphics card</button></div>
-<div id="kst" class="small" style="margin-top:6px"></div></div>
-<div class="card" id="gvcard" style="display:none"><h3>Guest voices <span class="small">heard only in play; each names itself, then Z names it; never a new one in quiet hours</span></h3>
+<div id="brn_st" class="small cardst" role="status" style="margin-top:6px"></div></div>
+<div class="card" data-tab="elite" id="elite_card"><h3>Elite Dangerous <span class="small">Elite Observatory Core speaks its notices through the ship’s computer</span></h3>
+<div id="elite_info" class="small">checking for the Observatory plugin…</div>
+<div class="row" style="margin-top:6px"><button data-open="callouts">📂 The callouts folder</button></div>
+<div id="elite_st" class="small cardst" role="status" style="margin-top:6px"></div></div>
+<div class="card" data-tab="brain" id="gvcard" style="display:none"><h3>Guest voices <span class="small">now and then another voice says a playful line and gives its name; Z tells you who it was; no new guests in quiet hours</span></h3>
 <div class="row"><label class="f">Guest voices in its play<select id="c_guest_level"></select></label><label class="f">Guest volume<select id="c_guest_volume"></select></label></div>
-<div id="guests" class="small">no guest has played yet</div></div>
-<div class="card"><h3>Opt-ins <span class="small">off unless you choose them; turning one off removes nothing</span></h3>
+<div id="guests" class="small">no guest has played yet</div><div id="gst_st" class="small cardst" role="status" style="margin-top:6px"></div></div>
+<div class="card" data-tab="core"><h3>Opt-ins <span class="small">off unless you choose them; turning one off removes nothing</span></h3>
 <div class="row"><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="op_voice_play" style="width:auto"> The ship’s voice-play library: the sound palette, the performer and the Sound lab</label></div>
 <div class="row"><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="op_seed_stash" style="width:auto"> The Seed Stash: a starter for small local models</label></div>
 <div class="row"><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="op_guest_voices" style="width:auto"> Guest voices in play: another voice may say a play line, then names itself</label></div>
 <div class="small">Try it plain first, then add one at a time, so you notice what each one changes. OPT-INS.bat sets the same switches.</div>
 <div id="ost" class="small" style="margin-top:6px"></div></div>
-<div class="card vp" id="labcard" style="display:none"><h3>Sound lab <span class="small">hear each of its sounds; keep the good ones in nicole\\SOUNDS.md (the voice-play opt-in)</span></h3>
+<div class="card vp" data-tab="sounds" id="labcard" style="display:none"><h3>Sound lab <span class="small">hear each of its sounds; keep the good ones in nicole\\SOUNDS.md (the voice-play opt-in)</span></h3>
 <div id="labb" class="row"></div>
-<div class="row"><button data-try="off">Try a line: off</button><button data-try="a little">a little</button><button data-try="a lot">a lot</button></div>
+<div class="row"><button data-try="off">Test line with sounds: none</button><button data-try="a little">a little</button><button data-try="a lot">a lot</button></div>
 <div id="lst" class="small" style="margin-top:6px"></div></div>
 </div></div></div>
 <script>
 const $=id=>document.getElementById(id), st=$('st');
+function chatSt(t){st.textContent=t;const c=$('chat_st');if(c)c.textContent=t}   // the Ask card shows its own state too
 const LS={get(k,d){try{const v=localStorage.getItem('nicole.'+k);return v===null?d:JSON.parse(v)}catch(e){return d}},set(k,v){try{localStorage.setItem('nicole.'+k,JSON.stringify(v))}catch(e){}}};
-async function post(url,body){const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});let j={};try{j=await r.json()}catch(e){}return {ok:r.ok,status:r.status,j}}
+async function post(url,body){const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});let j={};try{j=await r.json()}catch(e){j={error:'the reply was not readable ('+r.status+')'}}return {ok:r.ok,status:r.status,j}}
 const hms=iso=>iso?String(iso).slice(11,19):'';
-fetch('/voices').then(r=>r.json()).then(j=>{for(const v of j.voices){const o=document.createElement('option');o.value=o.textContent=v;$('v').appendChild(o)}$('v').value=j.default;fetch('/config').then(r=>r.ok?r.json():null).then(c=>{const want=c&&c.config&&c.config.voice;if(want&&[...$('v').options].some(o=>o.value===want))$('v').value=want}).catch(()=>{});st.textContent=j.voices.length+' voices'});
+fetch('/voices').then(r=>r.json()).then(j=>{for(const v of j.voices){const o=document.createElement('option');o.value=o.textContent=v;$('v').appendChild(o)}$('v').value=j.default;fetch('/config').then(r=>r.ok?r.json():null).then(c=>{const want=c&&c.config&&c.config.voice;if(want&&[...$('v').options].some(o=>o.value===want))$('v').value=want}).catch(()=>{st.textContent+=' - its saved voice choice could not be read'});st.textContent=j.voices.length+' voices'}).catch(()=>{st.textContent='its voices could not be loaded: the ship\u2019s computer did not answer'});
 const SR=['wh','mo','in','pa','va','al'];
 function restore(){for(const k of SR){const v=LS.get(k,null);if(v!==null)$(k).value=v}$('ca').checked=!!LS.get('ca',false)}
 for(const k of SR)$(k).addEventListener('change',()=>LS.set(k,$(k).value)); $('ca').addEventListener('change',()=>LS.set('ca',$('ca').checked));
@@ -2246,26 +2407,26 @@ function dot(color,text){const c=$('conn');c.textContent='';const s=document.cre
 function vbanner(v){const b=$('vbanner'),n=$('cpunote');if(!b)return;if(!v||!v.mode){b.style.display='none';return}b.style.display='';
  for(const e of document.querySelectorAll('.gpuonly'))e.style.display=v.cpu_only?'none':'';
  const mb=(v.free_mb!=null&&v.total_mb)?' ('+v.free_mb+' of '+v.total_mb+' MB free)':'';
- if(v.cpu_only){b.style.background=v.by_design?'#0f766e':'#b85e0d';b.textContent=v.acted?(v.fell_back?'Processor voice: '+v.reason+'. Slower than the card, and the ship’s real voice; AMD-TESTING.md in its folder lists the checks.':'Processor voice: this PC runs the ship’s acted voice on the processor, by design. Slower than a graphics card, and the ship’s real voice.'):(v.by_design?'Processor voice: '+v.reason+', so it speaks with the ship’s plain voice on the processor. Nothing is wrong.':'CPU voice: '+v.reason+', so it speaks with the ship’s plain voice on the processor.');
+ if(v.cpu_only){b.style.background=v.by_design?'#0f766e':'#b85e0d';b.textContent=v.acted?(v.fell_back?'Processor voice: '+v.reason+'. Slower than the card, and the ship’s real voice; AMD-TESTING.md in its folder lists the checks.':'Processor voice: this PC runs the ship’s acted voice on the processor, set up this way at install. Slower than a graphics card, and the ship’s real voice.'):(v.by_design?'Processor voice: '+v.reason+', so it speaks with the ship’s plain voice on the processor. Nothing is wrong.':'Processor voice: '+v.reason+', so it speaks with the ship’s plain voice on the processor.');
   let seen=false;try{seen=localStorage.getItem('nicole.cpunote')==='1'}catch(e){}
-  if(n&&v.by_design&&!seen&&n.style.display==='none'){n.style.display='';n.textContent='';n.appendChild(document.createTextNode(v.acted?'First run on this PC: the ship’s acted voice runs on the processor here, by design. It is slower than on a graphics card, and it is the ship’s real voice. The banner stays teal, and that is expected. ':'First run on this PC: the ship’s acted voice (Chatterbox) needs an NVIDIA graphics card with about 3.5 GB free, or a processor install of it, so here it speaks with Kokoro\u2019s Nicole on the processor. The banner stays teal, and that is expected. '));
+  if(n&&v.by_design&&!seen&&n.style.display==='none'){n.style.display='';n.textContent='';n.appendChild(document.createTextNode(v.acted?'First run on this PC: the ship’s acted voice runs on the processor here, set up this way at install. It is slower than on a graphics card, and it is the ship’s real voice. The banner stays teal, and that is expected. ':'First run on this PC: the ship’s acted voice (Chatterbox) needs an NVIDIA graphics card with about 3.5 GB free, or a processor install of it, so here it speaks with Kokoro\u2019s Nicole on the processor. The banner stays teal, and that is expected. '));
    const x=document.createElement('button');x.textContent='Got it';x.onclick=()=>{try{localStorage.setItem('nicole.cpunote','1')}catch(e){}n.style.display='none'};n.appendChild(x)}
   return}
  if(n)n.style.display='none';
- if(v.mode==='cpu'){b.style.background=v.manual?'#0f766e':'#b85e0d';b.textContent=v.manual?'CPU voice: you moved it to the processor'+mb+'. It stays there, slower, with its CPU sound first, until you press Back to the graphics card.':'CPU voice: the graphics card is full'+mb+'. It speaks on the processor, slower, with its CPU sound first.'+(v.reason?' Why: '+v.reason+'.':'')}
+ if(v.mode==='cpu'){b.style.background=v.manual?'#0f766e':'#b85e0d';b.textContent=v.manual?'Processor voice: you moved it to the processor'+mb+'. It stays there, slower, with its CPU sound first, until you press Back to the graphics card.':'Processor voice: the graphics card is full'+mb+'. It speaks on the processor, slower, with its CPU sound first.'+(v.reason?' Why: '+v.reason+'.':'')}
  else if(v.full_for>0){b.style.background='#b85e0d';b.textContent='Switching: the graphics card is full'+mb+' while it speaks, '+v.full_for+' s of 3.'}
- else{b.style.background='#5a2a9c';b.textContent='GPU voice: it speaks on the graphics card'+mb+'.'+(v.cpu_voice==='awake'?' The ship’s processor voice is still awake, and sleeps after 10 minutes unused.':'')}}
+ else{b.style.background='#5a2a9c';b.textContent='Graphics card voice: it speaks on the graphics card'+mb+'.'+(v.cpu_voice==='awake'?' The ship’s processor voice stays loaded 10 more minutes, then unloads.':'')}}
 function chip(color,text,act,label){const c=document.createElement('span');c.style.cssText='display:inline-flex;gap:8px;align-items:center;padding:6px 12px;border-radius:16px;color:#fff;font-weight:600;background:'+color;c.textContent=text;
  if(act){const b=document.createElement('button');b.textContent=label;b.style.cssText='font-size:12px;padding:2px 8px';b.onclick=()=>ctl(act,$('kst'));c.appendChild(b)}return c}
 function whereStrip(j){const w=$('where'),c=$('wchips');if(!w||!c)return;c.textContent='';const v=j.voice_device||{};   // where it runs, at a glance: the words carry it, the colour adds to it
  if(!v.mode)return;
- if(!v.acted)c.appendChild(chip(v.by_design?'#0f766e':'#b85e0d','The ship’s voice: plain, on the processor'+(v.by_design?' (this PC, by design)':'')));
+ if(!v.acted)c.appendChild(chip(v.by_design?'#0f766e':'#b85e0d','The ship’s voice: plain, on the processor'+(v.by_design?' (set up this way at install)':'')));
  else if(v.mode==='gpu')c.appendChild(chip(v.amd?'#9f1239':'#5a2a9c',v.amd?'The ship’s voice: acted, on the AMD card (experimental)':'The ship’s voice: acted, on the graphics card','voice_cpu','to the processor'));
  else if(v.fell_back)c.appendChild(chip('#b85e0d','The ship’s voice: acted, on the processor (the AMD card did not answer)'));
- else if(v.by_design)c.appendChild(chip('#0f766e','The ship’s voice: acted, on the processor (this PC, by design)'));
+ else if(v.by_design)c.appendChild(chip('#0f766e','The ship’s voice: acted, on the processor (set up this way at install)'));
  else if(v.manual)c.appendChild(chip('#0f766e','The ship’s voice: acted, on the processor (your choice)','voice_gpu','back to the card'));
  else c.appendChild(chip('#b85e0d','The ship’s voice: acted, on the processor (the card is full)'));
- const bp=j.brain_place;c.appendChild(bp==='card'?chip('#5a2a9c','Its brain: on the graphics card'):bp==='amd-vulkan'?chip('#9f1239','Its brain: on the AMD card (Vulkan)'):chip('#0f766e','Its brain: on the processor'));
+ const bp=j.brain_place;c.appendChild(bp==='card'?chip('#5a2a9c','Its brain: on the graphics card'):bp==='amd-vulkan'?chip('#9f1239','Its brain: on the AMD card (experimental)'):chip('#0f766e','Its brain: on the processor'));
  w.style.display=''}
 async function diag(){try{const j=await (await fetch('/diag')).json();downSince=null;vbanner(j.voice_device);whereStrip(j);
  dot('#2aff8a','answering, '+hms(j.answered_at)+(j.quiet_now?' · quiet hours now':''));
@@ -2277,22 +2438,22 @@ async function diag(){try{const j=await (await fetch('/diag')).json();downSince=
  const g=j.gpu||{}; if(g.vram_total_mb){$('gpuT').textContent=g.vram_used_mb+' of '+g.vram_total_mb+' MB used'+(g.busy_pct==null?' (busy: no reading)':', '+g.busy_pct+'% busy');meter('gpuM',g.vram_used_mb/g.vram_total_mb,0.92)}else{$('gpuT').textContent=g.error||'no reading yet'}
  const m=j.ram||{}; if(m.ram_total_gb){$('ramT').textContent=m.ram_used_pct+'% used, '+m.ram_free_gb+' of '+m.ram_total_gb+' GB free';meter('ramM',m.ram_used_pct/100,0.92);
   $('pfT').textContent=m.commit_free_gb+' of '+m.commit_total_gb+' GB free';meter('pfM',1-m.commit_free_gb/m.commit_total_gb,0.92)}else{$('ramT').textContent=m.error||'no reading yet'}
- const vs={awake:'awake',parked:'resting',waking:'waking'}[j.voice_state]||j.voice_state||'?';
+ const vs={awake:'awake',parked:'asleep',waking:'waking'}[j.voice_state]||j.voice_state||'?';
  $('voiceS').textContent=vs+(j.voice_state==='parked'&&j.parked_at?' since '+hms(j.parked_at):'')+(j.last_park_s!=null?' · last rest took '+j.last_park_s+' s':'')+(j.last_wake_s!=null?' · last wake took '+j.last_wake_s+' s':'');
  $('brainS').textContent=(j.brain_state||'?')+', on the '+(j.brain_place==='card'?'graphics card':'processor')+(j.brain_state==='asleep'&&j.brain_slept_at?' · asleep since '+hms(j.brain_slept_at):'')+(j.last_brain_wake_s!=null?' · last wake took '+j.last_brain_wake_s+' s':'');
  $('cacheS').textContent=j.cache_files+' lines, '+j.cache_mb+' of '+j.cache_cap_mb+' MB · '+j.cache_hits+' replays and '+j.cache_saves+' saves since it started';
- }catch(e){if(!downSince)downSince=new Date();dot('#ff4d4d','the ship’s computer is not answering, since '+downSince.toTimeString().slice(0,8));$('diag').textContent='○ the ship’s computer is not answering'}}
+ }catch(e){if(!downSince)downSince=new Date();dot('#ff4d4d','the ship’s computer isn\u2019t answering (since '+downSince.toTimeString().slice(0,8)+'). Is it still running? Try starting it again.');$('diag').textContent='○ the ship’s computer is not answering'}}
 diag(); setInterval(diag,2000);
 $('rep').onclick=async()=>{const t=await (await fetch('/diag/report')).text();
  try{await navigator.clipboard.writeText(t);st.textContent='diagnostic report copied: paste it to whoever helps you'}
  catch(e){const a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();document.execCommand('copy');a.remove();st.textContent='diagnostic report copied'}};
 function fmt(s){s=Math.floor(s||0);return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')}
 async function liveHold(on){try{if(on){if(!PAUSED){await post('/pause',{out:'speakers'});LIVEHELD=true}}
- else if(LIVEHELD){LIVEHELD=false;await post('/resume',{out:'speakers'})}}catch(e){}}   // the ship’s live voice waits while a replay plays, then carries on
+ else if(LIVEHELD){LIVEHELD=false;await post('/resume',{out:'speakers'})}}catch(e){$('kst').textContent='its live voice could not be held for the replay: the ship\u2019s computer did not answer'}}   // the ship’s live voice waits while a replay plays, then carries on
 function plStop(){if(PLID!==null&&!PL.paused){POS[PLID]=PL.currentTime;PL.pause()}}
 async function plPlay(id,fromStart){if(PLID===id&&!PL.paused){plStop();await liveHold(false);acts();return}
  plStop();if(PLID!==id){PLID=id;await new Promise(r=>{PL.onloadedmetadata=r;PL.onerror=r;PL.src='/clip/'+id+'.wav'})}
- try{PL.currentTime=fromStart?0:(POS[id]||0)}catch(e){}await liveHold(true);PL.play().catch(()=>{liveHold(false)});acts()}
+ if(PL.readyState>0)PL.currentTime=fromStart?0:(POS[id]||0);await liveHold(true);PL.play().catch(()=>{liveHold(false);st.textContent='this clip could not be played: its file is missing or unreadable'});acts()}
 PL.onended=()=>{delete POS[PLID];liveHold(false);acts()};PL.onerror=()=>{liveHold(false);acts()};
 function pageSave(){if(KEEP==='all')post('/page',{page:Object.assign({ca:$('ca').checked},Object.fromEntries(SR.map(k=>[k,$(k).value])))})}
 for(const k of SR)$(k).addEventListener('change',pageSave);$('ca').addEventListener('change',pageSave);
@@ -2300,7 +2461,7 @@ $('c_keep_on_disk').addEventListener('change',()=>{KEEP=$('c_keep_on_disk').valu
 const OPEN=new Set();
 const SC={waiting:'#ffb84d',speaking:'#4da6ff',spoken:'#2aff8a',skipped:'#9c9a92',dropped:'#ff9a4d',failed:'#ff4d4d'};
 const FROM={page:'you',chat:'chat',notice:'notice',warning:'warning',test:'test',line:'line',request:'request',reminder:'reminder',lab:'lab',rest:'rest of a line'};
-async function acts(){try{const j=await (await fetch('/activity')).json();const box=$('acts');
+async function acts(){try{const j=await (await fetch('/activity')).json();const box=$('acts');$('acts_st').textContent='';
  if(!j.lines.length){box.textContent='no lines yet';return}
  const t=document.createElement('table');
  for(const a of j.lines){const tr=t.insertRow();
@@ -2312,13 +2473,30 @@ async function acts(){try{const j=await (await fetch('/activity')).json();const 
   const pc=tr.insertCell();if(a.has_clip){const on=PLID===a.id&&!PL.paused,at=POS[a.id];const pb=document.createElement('button');pb.textContent=on?'\u23f8':(at?'\u25b6 '+fmt(at):'\u25b6');
    pb.title=on?'pause it: \u25b6 then carries on from here':(at?'carry on from '+fmt(at):'play it again here, in the page (the ship’s live voice waits meanwhile)');pb.style.padding='2px 8px';pb.onclick=e=>{e.stopPropagation();plPlay(a.id,false)};pc.appendChild(pb);
    if(at&&!on){const rb=document.createElement('button');rb.textContent='\u21ba';rb.title='from the start';rb.style.padding='2px 6px';rb.onclick=e=>{e.stopPropagation();plPlay(a.id,true)};pc.appendChild(rb)}}
+  if(a.clip_path){const ob=document.createElement('button');ob.textContent='📂';ob.title='open its folder, this clip selected';ob.style.padding='2px 6px';ob.onclick=e=>{e.stopPropagation();post('/open',{id:a.id}).then(r=>{st.textContent=r.ok?('opened: '+r.j.opened):('could not open: '+(r.j.error||r.status))})};pc.appendChild(ob)}
   if(a.state==='skipped'&&(a.pieces||[]).some(p=>p.state!=='done')){const xb=document.createElement('button');xb.textContent='\u293c rest';xb.title='say the rest, from the sentence where it stopped';xb.style.padding='2px 6px';
    xb.onclick=e=>{e.stopPropagation();post('/say_rest',{id:a.id}).then(()=>{st.textContent='saying the rest of line '+a.id;acts()})};pc.appendChild(xb)}
   if(OPEN.has(a.id)){const d=t.insertRow().insertCell();d.colSpan=6;d.style.color='#e8e6dc';const ps=a.pieces||[];
    if(!ps.length)d.textContent=a.text||a.preview||'';
    ps.forEach((p,i)=>{const q=document.createElement('div');q.textContent=(i+1)+'. ['+(p.state||'')+(p.synth_ms!=null?', made in '+(p.synth_ms/1000).toFixed(1)+' s':'')+'] '+p.text;d.appendChild(q)})}}
- const sc=box.scrollTop;box.textContent='';box.appendChild(t);box.scrollTop=sc}catch(e){}}
+ const sc=box.scrollTop;box.textContent='';box.appendChild(t);box.scrollTop=sc}catch(e){$('acts_st').textContent='the ship\u2019s computer did not answer: the list above may be old'}}
 acts(); setInterval(acts,2000);
+const TABS=['core','sounds','brain','elite'];let TAB='core';try{TAB=localStorage.getItem('shipscomputer.tab')||'core'}catch(e){TAB='core'}   // its four tabs
+function showTab(t){if(!TABS.includes(t))t='core';TAB=t;document.body.dataset.tab=t;try{localStorage.setItem('shipscomputer.tab',t)}catch(e){}
+ document.querySelectorAll('.card[data-tab]').forEach(c=>c.classList.toggle('tabhide',c.dataset.tab!==t));
+ document.querySelectorAll('#tabs [data-tab]').forEach(b=>b.setAttribute('aria-selected',b.dataset.tab===t?'true':'false'));$('tabs_st').textContent=''}
+async function parts(){try{const j=await (await fetch('/parts')).json();
+ for(const p of ['sounds','brain','elite']){const s=j[p]||{},b=document.querySelector('#tabs [data-tab="'+p+'"]');b.classList.toggle('off',!s.on);b.classList.toggle('missing',!s.installed)}
+ $('part_sounds').checked=!!(j.sounds||{}).on;$('part_brain').checked=!!(j.brain||{}).on;$('part_elite').checked=!!(j.elite||{}).on;
+ $('parts_st').textContent=['sounds','brain','elite'].map(p=>p+': '+((j[p]||{}).installed?((j[p]||{}).on?'on':'off'):'not installed')).join(' \u00b7 ');
+ $('elite_info').textContent=(j.elite||{}).installed?'The callouts file was found: the Observatory plugin speaks its notices here. Its own settings are in Observatory\u2019s plugin list.':'Not installed: run INSTALL.bat again and say yes to the Observatory plugin, or see the README\u2019s Observatory section.'}
+ catch(e){$('parts_st').textContent='parts: the ship\u2019s computer did not answer'}}
+for(const p of ['sounds','brain','elite'])$('part_'+p).addEventListener('change',()=>post('/parts',{part:p,on:$('part_'+p).checked}).then(r=>{$('parts_st').textContent=r.ok?'saved':'not saved: '+(r.j.error||r.status);parts()}));
+document.querySelectorAll('#tabs [data-tab]').forEach(b=>b.onclick=()=>showTab(b.dataset.tab));showTab(TAB);parts();setInterval(parts,30000);
+$('cwh').value=$('wh').value;
+document.querySelectorAll('[data-open]').forEach(b=>b.onclick=()=>post('/open',{folder:b.dataset.open}).then(r=>{$('cst').textContent=r.ok?('opened: '+r.j.opened):('could not open: '+(r.j.error||r.status))}));
+async function clipsSz(){try{const j=await (await fetch('/clips')).json();$('clips_sz').textContent=j.files+' saved clips, '+j.mb+' MB (size line '+j.cap_gb+' GB; '+j.history_files+' in history, '+j.history_mb+' MB)'}catch(e){$('clips_sz').textContent='saved clips: the ship\u2019s computer did not answer'}}
+clipsSz();setInterval(clipsSz,30000);
 const HH=[];for(let h=0;h<24;h++)for(const mm of ['00','30'])HH.push((h<10?'0':'')+h+':'+mm);
 function fill(id,pairs,cur){const s=$(id);s.textContent='';let hit=false;for(const [v,l] of pairs){const o=document.createElement('option');o.value=String(v);o.textContent=l;s.appendChild(o);if(String(v)===String(cur))hit=true}
  if(!hit&&cur!==undefined&&cur!==null){const o=document.createElement('option');o.value=String(cur);o.textContent=cur+' (as set now)';s.appendChild(o)}s.value=String(cur)}
@@ -2333,23 +2511,23 @@ async function loadCfg(){try{const r=await fetch('/config');if(!r.ok){$('cst').t
  fill('c_cooldown_s',[[0,'off'],[30,'30 s'],[120,'2 min'],[300,'5 min'],[600,'10 min']],C.cooldown_s==null?120:C.cooldown_s);
  fill('c_idle_park_s',secs([60,300,1800,0]),C.idle_park_s==null?1800:C.idle_park_s);
  fill('c_brain_idle_s',secs([60,300,1800,0]),C.brain_idle_s==null?1800:C.brain_idle_s);
- fill('c_brain_gpu_layers',[[0,'the processor (slower, no card)'],[99,C.brain_build==='vulkan'?'the AMD card, through Vulkan (meant for AMD cards only; see the note below)':'the graphics card (faster, ~2.5 GB)']],C.brain_gpu_layers==null?0:C.brain_gpu_layers);
+ fill('c_brain_gpu_layers',[[0,'the processor (slower, no card)'],[99,C.brain_build==='vulkan'?'the AMD card, through Vulkan (meant for AMD cards only; see the note below)':'the graphics card (faster, uses about 2.5 GB of graphics memory)']],C.brain_gpu_layers==null?0:C.brain_gpu_layers);
  $('amdnote').style.display=C.brain_build==='vulkan'?'':'none';$('amdvoicenote').style.display=C.mode==='amd'?'':'none';
  fill('c_reply_tokens',[[100,'short'],[150,'medium'],[300,'long']],C.reply_tokens==null?150:C.reply_tokens);
  fill('c_guest_level',[['off','off: never a guest'],['asked','asked: only when a line names one'],['sometimes','sometimes: about one play in five'],['often','often: about one play in two']],C.guest_level||'asked');
  fill('c_guest_volume',[[50,'50%'],[70,'70%'],[85,'85%'],[100,'100%, as loud as its own voice']],C.guest_volume==null?100:C.guest_volume);
  fill('c_frame',[['full','full: who, task, request, then the message'],['short','short: who, then the message'],['off','off: the message only']],C.frame||'full');
  fill('c_delivery',[['off','off: only the sounds you ask for'],['a little','a little'],['a lot','a lot']],C.delivery||'off');
- fill('c_keep_on_disk',[['off','off: memory only, gone at a restart'],['history','its lines and chat, to files'],['all','its lines and chat, and this page’s choices']],C.keep_on_disk||'off');
- KEEP=C.keep_on_disk||'off';if(KEEP==='all')fetch('/page').then(r=>r.json()).then(j=>{const p=j.page||{};for(const k of SR)if(p[k]!=null)$(k).value=p[k];if(p.ca!=null)$('ca').checked=!!p.ca}).catch(()=>{});
+ fill('c_keep_on_disk',[['off','off: kept only until a restart'],['history','its lines and chat, to files'],['all','its lines and chat, and this page’s choices']],C.keep_on_disk||'off');
+ KEEP=C.keep_on_disk||'off';if(KEEP==='all')fetch('/page').then(r=>r.json()).then(j=>{const p=j.page||{};for(const k of SR)if(p[k]!=null)$(k).value=p[k];if(p.ca!=null)$('ca').checked=!!p.ca}).catch(()=>{$('cst').textContent='this page could not read its saved choices: the ship\u2019s computer did not answer'});
  const O=C.optins||{};$('op_voice_play').checked=O.voice_play===true;$('op_seed_stash').checked=O.seed_stash===true;$('op_guest_voices').checked=O.guest_voices===true;vp(O.voice_play===true);gvshow(O.guest_voices===true);$('ost').textContent=j.stash_ready?'':'The Seed Stash has not shipped yet: its switch is ready for it.';
- for(const mo of ch.moods){const o=document.createElement('option');o.value=o.textContent=mo;$('mo').appendChild(o)}
+ for(const mo of ch.moods){const o=document.createElement('option');o.value=o.textContent=mo;$('mo').appendChild(o);$('cmo').appendChild(o.cloneNode(true))}
  }catch(e){$('cst').textContent='settings did not load: '+e}finally{restore()}}
 const NUM=['cooldown_s','idle_park_s','brain_idle_s','brain_gpu_layers','reply_tokens','guest_volume'];
-async function saveCfg(set){const r=await post('/config',{set});
- if(r.ok){const s=r.j.saved||{},k=Object.keys(s);$('cst').textContent=k.length?('saved: '+k.map(x=>x+' '+JSON.stringify(s[x][0])+' → '+JSON.stringify(s[x][1])).join(', ')):'no change';diag()}
- else{$('cst').textContent='not saved: '+(r.j.refused?('refused: '+r.j.refused.join(', ')):(r.j.error||r.status))}}
-for(const k of ['voice','quiet_mode','alarm_sound','cooldown_s','idle_park_s','brain_idle_s','brain_gpu_layers','reply_tokens','delivery','keep_on_disk','cpu_sound','frame','guest_level','guest_volume'])$('c_'+k).addEventListener('change',()=>{const v=$('c_'+k).value;saveCfg({[k]:NUM.includes(k)?+v:v})});
+async function saveCfg(set,out){out=out||$('cst');const r=await post('/config',{set});
+ if(r.ok){const s=r.j.saved||{},k=Object.keys(s);out.textContent=k.length?('saved: '+k.map(x=>x+' '+JSON.stringify(s[x][0])+' → '+JSON.stringify(s[x][1])).join(', ')):'no change';diag()}
+ else{out.textContent='not saved: '+(r.j.refused?('refused: '+r.j.refused.join(', ')):(r.j.error||r.status))}}
+for(const k of ['voice','quiet_mode','alarm_sound','cooldown_s','idle_park_s','brain_idle_s','brain_gpu_layers','reply_tokens','delivery','keep_on_disk','cpu_sound','frame','guest_level','guest_volume'])$('c_'+k).addEventListener('change',()=>{const v=$('c_'+k).value;saveCfg({[k]:NUM.includes(k)?+v:v},$('c_'+k).closest('.card').querySelector('.cardst'))});
 function quietSave(){const a=$('c_qa').value,b=$('c_qb').value;if(a==='off'&&b==='off')saveCfg({quiet:'off'});else if(a==='off'||b==='off')$('cst').textContent='pick both times, or set both to off';else if(a===b)$('cst').textContent='the two times must differ';else saveCfg({quiet:[a,b]})}
 $('c_qa').addEventListener('change',quietSave);$('c_qb').addEventListener('change',quietSave);
 loadCfg();
@@ -2357,8 +2535,8 @@ for(const n of ['voice_play','seed_stash','guest_voices'])$('op_'+n).addEventLis
 async function ctl(a,out){if(a==='cache_clear'&&!confirm('Clear all saved lines from the cache? It makes them again as it speaks.'))return;
  out.textContent='working...';const r=await post('/control',{action:a}),j=r.j;
  out.textContent=(j.done||j.error||'done')+(j.took_s!=null?' ('+j.took_s+' s)':'')+(j.id?' (line '+j.id+')':'');diag();acts()}
-for(const b of document.querySelectorAll('button[data-a]'))b.onclick=()=>ctl(b.dataset.a,$('kst'));
-$('b_alarm').onclick=()=>ctl('test_alarm',$('cst'));$('b_cpusnd').onclick=()=>ctl('test_cpu_sound',$('cst'));$('b_brainrs').onclick=()=>ctl('brain_restart',$('cst'));
+for(const b of document.querySelectorAll('button[data-a]'))b.onclick=()=>ctl(b.dataset.a,b.closest('.card').querySelector('.cardst')||$('kst'));
+$('b_alarm').onclick=()=>ctl('test_alarm',$('snd_st'));$('b_cpusnd').onclick=()=>ctl('test_cpu_sound',$('snd_st'));$('b_brainrs').onclick=()=>ctl('brain_restart',$('brn_st'));
 async function lab(){try{const j=await (await fetch('/palette')).json(),b=$('labb');b.textContent='';
  const cap=s=>s[0].toUpperCase()+s.slice(1)+'...';
  const items=[].concat(j.hesitations.map(h=>[h,cap(h)]),Object.values(j.stretch).map(s=>[s,cap(s)]),Object.keys(j.sounds).filter(s=>s!=='whispering').map(s=>['['+s+']','['+s+']']));
@@ -2366,18 +2544,18 @@ async function lab(){try{const j=await (await fetch('/palette')).json(),b=$('lab
  }catch(e){$('lst').textContent='the sound lab did not load'}}
 for(const b of document.querySelectorAll('button[data-try]'))b.onclick=()=>post('/lab/try',{level:b.dataset.try,whisper:$('wh').value}).then(r=>{$('lst').textContent=r.ok?(b.dataset.try+': '+r.j.text):('refused: '+(r.j.error||r.status));acts()});
 async function budget(){try{const j=await (await fetch('/budget')).json();
- $('budget').textContent='Its prompt budget: core '+(j.core==null?'not measured yet (app\\prompt_costs.py)':j.core)+' of a '+j.cap+'-token cap (its memory holds '+j.context+'); modules by need: '+(j.modules.length?j.modules.map(m=>m.name+' '+m.tokens+(m.measured?'':'~')+' ('+m.mode+')').join(', '):'none')+'. The rest is always free for your talk.'}catch(e){}}
+ $('budget').textContent='Working memory: its built-in instructions take '+(j.core==null?'not measured yet (app\\prompt_costs.py)':j.core)+' of a '+j.cap+' tokens (it holds '+j.context+' in all); extra notes by need: '+(j.modules.length?j.modules.map(m=>m.name+' '+m.tokens+(m.measured?'':'~')+' ('+m.mode+')').join(', '):'none')+'. The rest is free for your conversation.'}catch(e){$('budget').textContent='working memory: the ship\u2019s computer did not answer'}}
 budget();
 let GVT=null;
 async function guests(){try{const r=await fetch('/guests');if(!r.ok)return;const g=await r.json();const box=$('guests');const ks=Object.keys(g);if(!ks.length){box.textContent='no guest has played yet';return}
  box.textContent='';for(const v of ks){const x=g[v];const d=document.createElement('div');d.className='row';d.textContent=v+' \u00b7 '+(x.state||'new')+' \u00b7 '+(x.uses||0)+' plays'+(x.last_chat?' \u00b7 last from '+x.last_chat:'')+' ';
-  for(const s of ['approved','blocked']){const b=document.createElement('button');b.textContent=s==='approved'?'Approve':'Block';b.onclick=()=>post('/guests',{voice:v,state:s}).then(guests);d.appendChild(b)}box.appendChild(d)}}catch(e){}}
+  for(const s of ['approved','blocked']){const b=document.createElement('button');b.textContent=s==='approved'?'Approve':'Block';b.onclick=()=>post('/guests',{voice:v,state:s}).then(guests);d.appendChild(b)}box.appendChild(d)}}catch(e){$('gst_st').textContent='guest list: the ship\u2019s computer did not answer'}}
 function gvshow(on){$('gvcard').style.display=on?'':'none';clearInterval(GVT);if(on){guests();GVT=setInterval(guests,10000)}}
 function vp(on){for(const e of document.querySelectorAll('.vp'))e.style.display=on?'':'none';if(on)lab()}
 function line(who,t){const d=document.createElement('div');d.style.margin='4px 0';d.textContent=who+': '+t;$('log').appendChild(d);$('log').scrollTop=1e9}
-async function chat(){const m=$('ci').value.trim(); if(!m){st.textContent='Type something first';return} line('You',m); $('ci').value=''; st.textContent='Z is thinking (its brain wakes first if it was asleep)';
- const s=style();const r=await fetch('/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:m,whisper:s.whisper,mood:s.mood,intensity:s.intensity})}); const j=await r.json();
- if(r.ok){line('Z',j.reply); if(j.ran_long)line('Box','(it ran long; trimmed to its last full sentence)'); if(j.box)line('Box',j.box.split(String.fromCharCode(10))[0]); st.textContent=(j.missed&&j.missed.length)?('Z is speaking; it missed: '+j.missed.join(', ')):'Z is speaking'} else {st.textContent='refused: '+(j.error||r.status)}; acts()}
+async function chat(){const m=$('ci').value.trim(); if(!m){chatSt('Type something first');return} line('You',m); $('ci').value=''; chatSt('Z is thinking (its brain wakes first if it was asleep)');
+ const s=style();s.whisper=$('cwh').value;s.mood=$('cmo').value;const r=await fetch('/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:m,whisper:s.whisper,mood:s.mood,intensity:s.intensity})}).catch(()=>null); if(!r){chatSt('the ship\u2019s computer did not answer: is it running?');return} let j={};try{j=await r.json()}catch(e){j={error:'the reply was not readable ('+r.status+')'}}
+ if(r.ok){line('Z',j.reply); if(j.ran_long)line('Box','(it ran long; trimmed to its last full sentence)'); if(j.box)line('Box',j.box.split(String.fromCharCode(10))[0]); chatSt((j.missed&&j.missed.length)?('Z is speaking; it missed: '+j.missed.join(', ')):'Z is speaking')} else {chatSt('refused: '+(j.error||r.status))}; acts()}
 $('cs').onclick=chat; $('ci').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();chat()}});
 </script></body></html>"""
 
@@ -2440,6 +2618,10 @@ def serve(computer, port):
                 d.update(diag_extra(computer))
                 d["paused"] = paused_now(computer)
                 self.reply(200, d)
+            elif self.path == "/parts":   # its parts switches
+                self.reply(200, parts_view(computer))
+            elif self.path == "/clips":   # the saved clips for its page: count, size, the size line, history
+                self.reply(200, clips_view())
             elif self.path == "/activity":
                 with ACT_LOCK:
                     lines = [dict(r) for r in reversed(ACTIVITY.values())][:20]
@@ -2605,6 +2787,12 @@ def serve(computer, port):
             elif self.path == "/config":
                 r = computer.set_config(body.get("set"))
                 self.reply(400 if "refused" in r else 200, r)
+            elif self.path == "/parts":   # one part switched on or off
+                code, r = parts_set(str(body.get("part") or ""), bool(body.get("on")))
+                self.reply(code, r)
+            elif self.path == "/open":   # the 📂 buttons: Explorer at a known folder, the file selected; never a path from the page; dry checks only
+                code, r = open_known(body, run=not body.get("dry"))
+                self.reply(code, r)
             elif self.path == "/control":
                 self.reply(200, control(str(body.get("action", "")), computer))
             elif self.path == "/quit":

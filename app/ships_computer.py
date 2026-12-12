@@ -255,7 +255,7 @@ def casual_chunks(text, limit=220):
     with short pauses; announcements keep one sentence per go, with a beat between them"""
     out = []
     for s in sentences(text):
-        if out and len(out[-1]) + 1 + len(s) <= limit:
+        if out and len(out[-1]) + 1 + len(s) <= limit and len(re.findall(r"\[[A-Za-z ]+\]", out[-1] + " " + s)) <= 2:   # a go with many tags loops or stops early
             out[-1] += " " + s
         else:
             out.append(s)
@@ -266,10 +266,135 @@ MOODS = {"happy", "surprised", "dramatic", "angry", "fear", "sarcastic", "narrat
          "gasp", "advertisement", "whispering"}
 
 
+AUTO_MOODS = ("happy", "surprised", "dramatic", "angry", "fear", "sarcastic", "crying", "laugh", "chuckle", "sigh", "gasp")
+AUTO_LAST = {}        # Auto's last pick, for the page's heads-up line
+AUTO_BRAIN = [None]   # the computer whose brain Auto asks (set at start)
+
+
+def tag_free_key(text, n=60):
+    """a line as the clip log compares it: no tags, no punctuation, lower case, its first n characters (n=0: all of it)"""
+    s = re.sub(r"\W+", " ", re.sub(r"\[[a-z ]+\]", " ", str(text).lower())).strip()
+    return s[:n] if n else s
+
+
+def said_today(text):
+    """how often today's clip log already holds this line: a repeat gets more emphasis; the log keeps a line's first
+    70 characters with its tags, so a line counts when its plain words start with the logged ones; only the log's last
+    3000 lines are read"""
+    full, n, today = tag_free_key(text, 0), 0, datetime.date.today().isoformat()
+    if not full:
+        return 0
+    try:
+        with open(os.path.join(CLIPS_DIR, "index.jsonl"), encoding="utf-8") as fh:
+            for line in collections.deque(fh, maxlen=3000):
+                if today in line[:40]:
+                    pk = tag_free_key(json.loads(line).get("preview", ""), 0)
+                    if pk and (pk == full or (len(pk) >= 12 and full.startswith(pk))):
+                        n += 1
+    except (OSError, ValueError):
+        pass
+    return n
+
+
+def auto_rules(s):
+    """quick built-in picks for one sentence when the brain is not answering: (main mood, a touch of a second) or ("", "")"""
+    low = re.sub(r"\[[a-z ]+\]", " ", s.lower())
+    w = set(re.findall(r"[a-z']+", low))
+    loud = "!" in s or bool(re.search(r"\b[A-Z]{3,}\b", s))
+    if w & {"haha", "hehe", "lol", "lmao"}:
+        return ("laugh", "")
+    if w & {"scared", "afraid", "help", "danger", "run", "hide", "dark", "terrified"}:
+        return ("fear", "angry" if loud else "")
+    if w & {"sorry", "miss", "lost", "sad", "alone", "goodbye"}:
+        return ("crying", "")
+    if loud and w & {"no", "stop", "again", "never", "damn", "hate", "enough"}:
+        return ("angry", "")
+    if "?!" in s or (loud and w & {"wow", "whoa", "what"}):
+        return ("surprised", "")
+    if w & {"thanks", "thank", "love", "great", "yay", "awesome", "wonderful", "perfect"}:
+        return ("happy", "")
+    if "..." in s and w & {"sure", "obviously", "totally", "right"}:
+        return ("sarcastic", "")
+    if "!" in s:
+        return ("dramatic", "")
+    if s.rstrip().endswith("..."):
+        return ("sigh", "")
+    return ("", "")
+
+
+def brain_answers():
+    """true when its local brain is awake (it is never woken for this); an online brain is not asked, so typed lines are
+    never sent online just to pick a mood"""
+    c = AUTO_BRAIN[0]
+    if c is None:
+        return False
+    mode = (c.cfg.get("brain") or {}).get("mode")
+    return brain_up(0.5) if mode == "local" else False
+
+
+def auto_brain(ss):
+    """its brain's picks per sentence (None for a sentence it gave no answer for); None when the brain does not answer now"""
+    if not brain_answers():
+        return None
+    ss = ss[:12]
+    prompt = ("You direct a voice actor. For each numbered line, pick how it should be acted. Moods: " + ", ".join(AUTO_MOODS)
+              + ". Answer one line per number, like 1: angry or 2: fear+angry (a main mood and maybe a touch of a second) or 3: none."
+              + " No other words.\n" + "\n".join(f"{i + 1}: {s}" for i, s in enumerate(ss)))
+    try:
+        out = AUTO_BRAIN[0].brain_call([{"role": "user", "content": prompt}], 12 * len(ss) + 20)[0]
+    except Exception:
+        return None
+    picks = {}
+    for m in re.finditer(r"(\d+)\s*[:.)-]\s*([a-z]+)(?:\s*\+\s*([a-z]+))?", out.lower()):
+        a, b = m.group(2), m.group(3) or ""
+        picks[int(m.group(1)) - 1] = (a if a in AUTO_MOODS else "", b if b in AUTO_MOODS and b != a else "")
+    return [picks.get(i) for i in range(len(ss))] if picks else None
+
+
+def auto_style(text, intensity=1):
+    """«auto» mood: its brain picks for each sentence when it answers, quick rules when it does not (it is never woken for
+    this), and quick rules fill any sentence it gave no answer for; a main mood and maybe a touch of a second; a line already
+    said today gets one step more strength per repeat, up to 3. Only tags are added; at strength 3 full stops become
+    exclamation marks, as for every mood"""
+    ss = sentences(text) or [text]
+    try:
+        base = 1 if intensity in (None, "") else int(intensity)
+    except (TypeError, ValueError):
+        base = 1
+    if base <= 0:
+        return text   # strength 0 means no mood, as for every other mood
+    rep_n = said_today(text)
+    st = max(1, min(3, base + rep_n))
+    picks, who = auto_brain(ss), "its brain"
+    if picks is None:
+        picks, who = [None] * len(ss), "simple word rules"
+    filled = [p is None for p in picks] + [True] * (len(ss) - len(picks))
+    picks = [p if p is not None else auto_rules(s) for p, s in zip(picks + [None] * (len(ss) - len(picks)), ss)]
+    if who == "its brain" and any(filled):
+        who = "its brain, simple word rules where it gave no answer"
+    out, done_one, applied = [], False, []
+    for s, (a, b) in zip(ss, picks):
+        if re.match(r"\s*\[[a-z ]+\]", s):
+            a = b = ""
+        if st >= 3 and s.endswith(".") and not s.endswith(".."):
+            s = s[:-1] + "!"
+        tagged = ""
+        if a and (st >= 2 or not done_one):
+            s = f"[{a}] " + (f"[{b}] " if b else "") + s
+            done_one, tagged = True, a + ("+" + b if b else "")
+        out.append(s)
+        applied.append(tagged or "none")
+    AUTO_LAST.clear()
+    AUTO_LAST.update(at=datetime.datetime.now().strftime("%H:%M:%S"), who=who, repeats=rep_n, strength=st, picks=applied)
+    return " ".join(out)
+
+
 def style_text(text, mood="", intensity=0):
     """mood and intensity by Chatterbox Turbo's own tags (Turbo ignores its exaggeration dial): 0 none; 1 the tag once at
     the start; 2 the tag before every sentence; 3 that, and every full stop becomes an exclamation mark"""
     mood = str(mood or "").strip().lower().strip("[]")
+    if mood == "auto":
+        return auto_style(text, intensity)
     try:
         intensity = max(0, min(3, int(intensity or 0)))
     except (TypeError, ValueError):
@@ -326,6 +451,9 @@ def selftest():
     ok &= clean("see https://x.y/z now") == "see link now"
     ok &= clean("a " * 200, cap=20).endswith(".") and len(clean("a " * 200, cap=20)) <= 21
     ok &= sentences("Hi! How are you? Fine.") == ["Hi!", "How are you?", "Fine."]
+    ok &= auto_rules("I'm SO scared, help!") == ("fear", "angry") and auto_rules("Thanks, that's great.") == ("happy", "") and auto_rules("A plain line.") == ("", "")
+    ok &= tag_free_key("[angry] Hello,  there!") == tag_free_key("Hello there") == "hello there"
+    ok &= tag_free_key("[angry] Hello, there! And more", 0) == "hello there and more" and auto_style("Hello there.", 0) == "Hello there."
     ok &= untag("[sigh] Fine. [chuckle] There.") == "Fine. There."
     ok &= casual_chunks("Hi! How are you? Fine.") == ["Hi! How are you? Fine."]
     ok &= diag_state({"busy_pct": 100, "vram_used_mb": 7516, "vram_total_mb": 8192, "vram_free_mb": 676}, {}, 9.0, 20, 8, True)["verdict"] == "slow"
@@ -746,13 +874,24 @@ def diag_state(gpu, ram, speed, oldest_wait, queued, acted):
     return {"verdict": "ready", "plain": f"Z is ready:{s}."}
 
 
+def ref_stamp(ref):
+    """a voice clip's date and size at load: part of every saved line's name, so a changed clip never replays old lines"""
+    try:
+        return f"{int(os.path.getmtime(ref))}-{os.path.getsize(ref)}"
+    except OSError:
+        return ""
+
+
 def cached_synth(eng, voice, text, whisper=False, temperature=None):
     """acted lines are saved by voice, variety, whisper and text; a repeat plays the saved file at once"""
     if eng.voices.get(voice, ("", None))[0] != "cbox":
         return eng.synth(voice, text, whisper, temperature)
-    p = os.path.join(CACHE_DIR, hashlib.sha1(f"{voice}|{temperature or ''}|{whisper}|{text}".encode("utf-8")).hexdigest() + ".wav")
+    stamp = getattr(eng, "cbox_stamp", {}).get(voice[2:] if voice.startswith("c:") else voice, "")
+    p = os.path.join(CACHE_DIR, hashlib.sha1(f"{voice}|{stamp}|{temperature or ''}|{whisper}|{text}".encode("utf-8")).hexdigest() + ".wav")
     try:
-        if os.path.exists(p):
+        ref = getattr(eng, "cbox_refs", {}).get(voice[2:] if voice.startswith("c:") else voice)
+        stale = bool(ref) and os.path.exists(p) and os.path.getmtime(p) < os.path.getmtime(ref)   # the voice's clip changed after this take: make it fresh
+        if os.path.exists(p) and not stale:
             import soundfile as sf
             a, sr = sf.read(p, dtype="float32")
             os.utime(p, None); STATS["cache_hits"] += 1
@@ -805,7 +944,7 @@ def report_text(computer):
 
 
 # ---------- the page: the tracker, the Now line, the settings, the buttons ----------
-CONFIG_KEYS = ("voice", "quiet", "quiet_mode", "alarm_sound", "cooldown_s", "idle_park_s", "brain_idle_s", "brain_gpu_layers", "reply_tokens",
+CONFIG_KEYS = ("voice", "quiet", "quiet_mode", "alarm_sound", "cooldown_s", "idle_park_s", "brain_idle_s", "brain_gpu_layers", "brain_card_when_ready", "reply_tokens",
                "delivery", "keep_on_disk", "optins", "cpu_sound", "frame", "guest_level", "guest_volume")
 
 
@@ -1104,6 +1243,8 @@ def check_config(changes, voices):
                 good[k] = dict(v)
             elif k == "brain_gpu_layers" and int(v) in (0, 99):
                 good[k] = int(v)
+            elif k == "brain_card_when_ready" and str(v).lower() in ("true", "false", "on", "off", "1", "0"):
+                good[k] = str(v).lower() in ("true", "on", "1")
             else:
                 bad.append(k)
         except (TypeError, ValueError):
@@ -1173,7 +1314,25 @@ def brain_up(timeout=1.0):
 
 
 def brain_layers(cfg):
-    return 99 if cfg.get("brain_gpu") else 0
+    if cfg.get("brain_gpu"):
+        return 99
+    return 0
+
+
+def brain_layers_live(cfg):
+    """the layers for a brain start: the saved choice, or the card when «card when ready» is on and the card has room now;
+    the page shows the saved choice alone"""
+    n = brain_layers(cfg)
+    return 99 if n == 0 and cfg.get("brain_card_when_ready") and card_ready() else n
+
+
+BRAIN_CARD_FREE_MB = 3500   # the card counts as ready for the brain with this much graphics memory free (the voice keeps its share)
+
+
+def card_ready(g=None):
+    """true when the graphics card has room for the brain (BRAIN_CARD_FREE_MB free)"""
+    g = g if g is not None else gpu_now()
+    return ((g or {}).get("vram_free_mb") or 0) >= BRAIN_CARD_FREE_MB
 
 
 def brain_start(cfg):
@@ -1184,7 +1343,9 @@ def brain_start(cfg):
     os.makedirs(LOGS, exist_ok=True)
     log = open(os.path.join(LOGS, "brain.log"), "a", encoding="utf-8")
     fa = ["-fa", "off"] if cfg.get("brain_build") == "vulkan" else []   # Vulkan on an AMD card: flash attention off
-    p = subprocess.Popen([llama_exe(cfg), "-m", GGUF, "--host", "127.0.0.1", "--port", str(BRAIN_PORT[0]), "-c", "4096", "-ngl", str(brain_layers(cfg))] + fa,
+    n = brain_layers_live(cfg)
+    STATS["brain_on"] = "the graphics card" if n else "the processor"
+    p = subprocess.Popen([llama_exe(cfg), "-m", GGUF, "--host", "127.0.0.1", "--port", str(BRAIN_PORT[0]), "-c", "4096", "-ngl", str(n)] + fa,
                          stdout=log, stderr=log, creationflags=0x08000000)
     BRAIN["proc"] = p
     try:
@@ -1302,6 +1463,7 @@ class Engines:
     def __init__(self, cpu=False, cpu_full=False, fallback_cpu=False):
         self.voices, self.info, self.kokoro, self.cbox, self.conds = {}, {}, None, None, {}
         self.lock = threading.Lock()
+        self.cbox_stamp = {}   # each voice clip's date and size at load (ref_stamp)
         self.cpu_install, self.cbox_refs = cpu and not cpu_full, {}   # a plain CPU install has no acted voice; the refs: its processor copy prepares the same voices
         self.cpu_only = False   # the ship’s acted voice on the processor by design (cpu-full: a PC without an NVIDIA card)
         if not cpu or cpu_full:
@@ -1323,9 +1485,14 @@ class Engines:
                 self.cbox.norm_loudness = lambda wav, sr, target_lufs=-27: np.asarray(_norm(wav, sr, target_lufs), dtype=np.float32)
                 for ref in sorted(glob.glob(os.path.join(VOICES, "*-ref.wav"))):
                     vid = os.path.basename(ref)[:-len("-ref.wav")]
-                    self.cbox.prepare_conditionals(ref)
+                    try:   # a short or broken clip is skipped and named; the other voices still load
+                        self.cbox.prepare_conditionals(ref)
+                    except Exception as e:
+                        STATS.setdefault("errors", []).append(f"{time.strftime('%H:%M:%S')} voice {vid} skipped: {e!r:.90}")
+                        continue
                     self.conds[vid] = self.cbox.conds
                     self.cbox_refs[vid] = ref
+                    self.cbox_stamp[vid] = ref_stamp(ref)
                     self.voices["c:" + vid] = ("cbox", vid)
                 self.info["chatterbox_load_s"] = round(time.perf_counter() - t0, 1)
                 if cpu_full or not cuda:
@@ -2078,10 +2245,11 @@ class Computer:
 
     def announce(self, text, priority="normal", voice=None, casual=False, style=None):
         style = style or {}
+        plain = tag_free_key(self.fmt(text), 0)   # the repeat guard reads the words, never Auto's changing tags
         text = clean(style_text(self.fmt(text), style.get("mood"), style.get("intensity")), core.line_cap(style, int(self.cfg.get("cap") or 300)))
         if not text:
             return {"queued": 0, "why": "empty"}
-        now, key = time.time(), text.lower()
+        now, key = time.time(), plain or text.lower()
         if priority != "high" and now - self.recent.get(key, 0) < float(self.cfg.get("cooldown_s") or 0):
             return {"queued": 0, "why": "said that a moment ago"}
         self.recent[key] = now
@@ -2128,6 +2296,11 @@ class Computer:
                     p = BRAIN["proc"]
                     if brain_idle and time.time() - self.last_chat > brain_idle and p is not None and p.poll() is None:
                         brain_sleep()   # no chat for brain_idle_s: the brain this computer started stops; the next chat wakes it
+                    elif (self.cfg.get("brain_card_when_ready") and STATS.get("brain_on") == "the processor" and p is not None and p.poll() is None
+                          and time.time() - self.last_chat > 120 and time.time() - STATS.get("card_try_at", 0) > 600
+                          and not getattr(getattr(self, "eng", None), "parked", False) and card_ready(STATS.get("gpu") or {})):
+                        STATS.update(brain_on="moving to the graphics card", card_try_at=time.time())   # 120 s after a chat began (a reply runs at most 90 s), at most once in 10 min, only while the voice holds its own share
+                        threading.Thread(target=lambda: (brain_sleep(), brain_wake(self.cfg)), daemon=True).start()
                     elif STATS.get("brain_state") != "waking":
                         STATS["brain_state"] = "awake" if brain_up() else "asleep"
                 else:
@@ -2323,6 +2496,7 @@ table{width:100%;border-collapse:collapse;font-size:12px}td{padding:3px 4px;bord
 <div class="row"><label class="f">Whisper<select id="wh"><option value="off">off</option><option value="on">on</option><option value="quiet">in quiet hours</option></select></label>
 <label class="f">Mood<select id="mo"><option value="">none</option></select></label>
 <label class="f">Strength<select id="in"><option value="1">1, a touch</option><option value="2">2, every sentence</option><option value="3">3, all out</option></select></label></div>
+<div id="mo_st" class="small" role="status" aria-live="polite" style="margin-top:4px"></div>
 <div class="row"><label class="f">Pause after each sentence<select id="pa"><option value="0">none</option><option value="250">0.25 s</option><option value="500">0.5 s</option><option value="1000">1 s</option><option value="2000">2 s</option></select></label>
 <label class="f">Variety in its voice<select id="va"><option value="0.5">steady</option><option value="0" selected>its normal</option><option value="1.0">lively</option></select></label>
 <label class="f">Alarm before the line<select id="al"><option value="">none</option><option value="default">its alarm sound</option><option value="warm">warm</option><option value="deep">deep</option><option value="pulse">pulse</option><option value="bells">bells</option></select></label></div>
@@ -2330,7 +2504,7 @@ table{width:100%;border-collapse:collapse;font-size:12px}td{padding:3px 4px;bord
 <div id="st">loading voices</div></div>
 <div class="card" data-tab="brain"><h3>Ask Z <span class="small">it understands, answers, does things, and can play with the ship’s voice</span></h3><div id="log" style="max-height:300px;overflow:auto;border:1px solid #55534a;border-radius:8px;padding:8px;font-size:13px"></div>
 <div class="row"><input id="ci" style="flex:1;font:inherit;color:inherit;background:#1f1f1d;border:1px solid #55534a;border-radius:8px;padding:8px" placeholder="Ask it anything, or ask it to play: a long uuuuhm, a sigh, a whisper..."><button id="cs">Send</button></div>
-<div class="small" style="margin-top:6px">Its replies use the whisper and mood chosen here, at its casual pace.</div><div class="row"><label class="f">Whisper<select id="cwh"><option value="off">off</option><option value="on">on</option><option value="quiet">in quiet hours</option></select></label><label class="f">Mood<select id="cmo"><option value="">none</option></select></label></div><div id="chat_st" class="small" role="status" aria-live="polite" style="margin-top:6px"></div></div>
+<div class="small" style="margin-top:6px">Whisper and Mood here are for its chat replies only, said at its casual pace. The word-for-word box in the Core tab has its own; Strength comes from that box.</div><div class="row"><label class="f">Whisper<select id="cwh"><option value="off">off</option><option value="on">on</option><option value="quiet">in quiet hours</option></select></label><label class="f">Mood<select id="cmo"><option value="">none</option></select></label></div><div id="cmo_st" class="small" role="status" aria-live="polite" style="margin-top:4px"></div><div id="chat_st" class="small" role="status" aria-live="polite" style="margin-top:6px"></div></div>
 </div><div class="rc"><div class="rA">
 <div class="card" data-tab="core"><h3>What it has said, and what is waiting</h3><div id="acts" class="small">no lines yet</div><div id="acts_st" class="small" style="margin-top:4px"></div></div></div><div class="rB">
 <div class="card" data-tab="core"><h3>Core settings <span class="small">saved automatically; changes apply at once</span></h3>
@@ -2358,6 +2532,7 @@ table{width:100%;border-collapse:collapse;font-size:12px}td{padding:3px 4px;bord
 <div id="snd_st" class="small cardst" role="status" style="margin-top:6px"></div></div>
 <div class="card" data-tab="brain"><h3>Brain settings <span class="small">saved automatically; changes apply at once</span></h3>
 <div class="row"><label class="f">Its brain runs on<select id="c_brain_gpu_layers"></select></label><button id="b_brainrs">Restart its brain now</button></div>
+<div class="row"><label class="f">Move its brain onto the graphics card when it has room<select id="c_brain_card_when_ready"></select></label></div>
 <div class="small" id="amdnote" style="display:none;border:1px solid #9f1239;border-radius:8px;padding:8px;margin-top:8px">Its brain on an AMD card: this install found an AMD card and uses llama.cpp\u2019s Vulkan build for its brain. This setting is meant for AMD cards only. It could be tested only on an NVIDIA RTX card (Vulkan runs there too), never on an AMD card, so if its brain is slow or stops, set it back to the processor. On a PC with a built-in graphics chip as well, logs\\brain.log says which device Vulkan used.</div>
 <div class="row"><label class="f">Its brain sleeps after<select id="c_brain_idle_s"></select></label></div>
 <div class="row"><label class="f">Reply length (longer replies take longer)<select id="c_reply_tokens"></select></label></div>
@@ -2394,6 +2569,55 @@ const SR=['wh','mo','in','pa','va','al'];
 function restore(){for(const k of SR){const v=LS.get(k,null);if(v!==null)$(k).value=v}$('ca').checked=!!LS.get('ca',false)}
 for(const k of SR)$(k).addEventListener('change',()=>LS.set(k,$(k).value)); $('ca').addEventListener('change',()=>LS.set('ca',$('ca').checked));
 function style(){return {whisper:$('wh').value,mood:$('mo').value,intensity:+$('in').value,pause_ms:+$('pa').value,temperature:+$('va').value,casual:$('ca').checked,alarm:$('al').value}}
+async function moodLine(){let j=null,err='';try{const r=await fetch('/mood');if(r.ok)j=await r.json();else{err='the ship’s computer gave an error ('+r.status+')';$('mo_st').textContent='Mood heads-up: '+err+'.'}}catch(e){err='the ship’s computer does not answer ('+e.message+')';$('mo_st').textContent='Mood heads-up: '+err+'.'}
+ const one=(sel,st,what)=>{const m=$(sel).value;if(!m)return 'No mood: '+what+' is said plainly.';
+  if(m!=='auto')return 'Mood «'+m+'», strength '+st+': '+(st==1?'one ['+m+'] tag at the start.':st==2?'a ['+m+'] tag before every sentence.':'a tag before every sentence, and full stops become exclamation marks.');
+  if(!j)return 'Auto: the ship’s computer does not answer, so it cannot say who picks.';
+  let s='Auto, now: '+(j.next==='its brain'?'its brain is awake on '+j.on+', so the brain picks a mood for each sentence (it may mix two, like fear with a touch of angry).':(j.mode==='local'?'its brain is asleep, so simple built-in word rules pick. The brain is not woken for this; once awake, the brain picks.':j.mode==='github'?'its brain is online (GitHub), so simple built-in word rules pick: your lines are never sent online just to pick a mood.':'its brain is off, so simple built-in word rules pick.'));
+  if(j.card_when_ready)s+=' Moving to the graphics card: '+(j.card_ready?'the card has room now.':'waiting for room on the card ('+(j.card_free_mb==null?'?':(j.card_free_mb/1024).toFixed(1))+' GB free, needs 3.5).');
+  const L=j.last||{};if(L.at)s+=' Last pick at '+L.at+', by '+L.who+': '+(L.picks||[]).join(', ')+(L.repeats?('; said '+L.repeats+'× today already, so '+L.repeats+' step'+(L.repeats>1?'s':'')+' stronger'):'')+'.';
+  return s};
+ $('mo_st').textContent=one('mo',+$('in').value,'what you type here')+(err?' (Heads-up: '+err+'.)':'');$('cmo_st').textContent=one('cmo',+$('in').value,'its chat reply')}
+for(const id of ['mo','in','cmo'])$(id).addEventListener('change',moodLine);setInterval(moodLine,5000);setTimeout(moodLine,800);
+const TIPS={t:'Type exactly what it should say. Enter speaks it, Shift+Enter starts a new line. Tags like [laugh] or [whispering] are acted, never read out.',
+ v:'Which voice says the line.',go:'Speak the line now.',sk:'Skip the line it is saying now.',
+ wh:'Whisper the line: always, never, or only in quiet hours.',
+ mo:'How it acts the line you type in this box. «auto» lets its local brain pick for each sentence; simple built-in word rules pick while it sleeps or when the brain is online, so typed lines are never sent online for this. Its chat replies have their own Mood in the Brain tab.',
+ in:'How strongly the mood shows: 1 puts one mood tag at the start, 2 one before every sentence, 3 that plus exclamation marks. In Auto, a line said again today gets one step stronger by itself.',
+ pa:'A short silence after each sentence.',va:'How much its voice moves: steady, its normal, or lively.',al:'A sound played just before the line, to get attention.',
+ ca:'Casual pace: sentences joined into longer stretches with fewer pauses, good for chatty lines. At most two tags go in one stretch, so lines with many tags do not stumble or stop early.',
+ rep:'Copy a report of how the box is doing, to paste somewhere when something is wrong.',
+ ci:'Ask or tell it anything. It answers out loud and can play with its voice: a long uuuuhm, a sigh, a whisper.',cs:'Send your message.',
+ cwh:'Whisper its chat replies: always, never, or only in quiet hours.',cmo:'How it acts its own chat replies. «auto» lets its brain pick for each sentence. Separate from the Core box’s Mood.',
+ c_voice:'Which voice reads notices and alerts to you.',c_qa:'Quiet hours start: from this time it keeps it down.',c_qb:'Quiet hours end.',
+ c_quiet_mode:'What happens to notices in quiet hours: held for the morning, whispered, or kept silent.',c_cooldown_s:'It will not repeat the same notice within this time.',
+ c_idle_park_s:'After this long without speaking, its voice sleeps to free memory. It wakes by itself for the next line.',
+ c_frame:'What it says before a message another program sends: who it is from, then the message.',c_keep_on_disk:'Keep its history and this page’s choices on disk between restarts.',
+ part_sounds:'Turn the Sounds part on or off. Off greys its tab.',part_brain:'Turn the Brain part (the small AI that writes its replies) on or off. Off greys its tab.',part_elite:'Turn the Elite part (game callouts) on or off. Off greys its tab.',
+ c_alarm_sound:'The alarm sound played before an urgent line.',b_alarm:'Play the alarm sound once, to hear it.',
+ c_cpu_sound:'The short sound before a line in its slower backup voice, used when the voice runs without the graphics card.',b_cpusnd:'Play that sound once.',
+ c_brain_gpu_layers:'Where its brain runs: the processor (slower, leaves the card to the voice) or the graphics card (faster, uses about 2.5 GB of graphics memory).',
+ c_brain_card_when_ready:'On: once the graphics card has 3.5 GB of graphics memory free while the voice is awake, its brain moves onto it by itself with a short restart, never during a reply. Off: it stays where «Its brain runs on» says; turning it off takes effect at the brain’s next restart.',
+ b_brainrs:'Restart its brain now, so a new setting takes effect.',c_brain_idle_s:'After this long without a chat, its brain sleeps to free memory. It wakes when you next ask it something.',
+ c_reply_tokens:'How long its chat replies may be. Longer replies take longer to make.',
+ c_delivery:'Little sounds (sighs, uhms) it adds to its own chat replies by itself. Separate from Mood, which sets how a whole line is acted.',
+ c_guest_level:'How other voices may join in when it plays with its voice.',c_guest_volume:'How loud guest voices are.',co_f:'Callout priority, 01 to 10: 10 plays first; «from file» keeps the callout’s own rank.'};
+for(const[k,v]of Object.entries(TIPS)){const e=$(k);if(e&&!e.title){e.title=v;const l=e.closest('label');if(l&&!l.title)l.title=v}}
+const TIPQ={'[data-tab="core"][role="tab"]':'Speaking, what it has said, and its main settings.','[data-tab="sounds"][role="tab"]':'Its alarm and processor sounds.',
+ '[data-tab="brain"][role="tab"]':'Chat with it, and its brain’s settings.','[data-tab="elite"][role="tab"]':'Game callouts for Elite Dangerous.',
+ '[data-open="generated"]':'Open the folder of every line it has made (saved clips).','[data-open="cache"]':'Open the folder of saved lines it replays instead of making again.',
+ '[data-open="callouts"]':'Open the folder of its game callouts.',
+ '[data-a="park"]':'Put its voice to sleep now to free memory. It wakes by itself for the next line.','[data-a="wake"]':'Wake its voice now, so the next line starts at once.',
+ '[data-a="voice_cpu"]':'Move its voice off the graphics card onto the processor (slower, frees the card).','[data-a="voice_gpu"]':'Move its voice back onto the graphics card (faster).',
+ '[data-a="test_line"]':'Say a short test line.','[data-a="cache_clear"]':'Forget the saved lines; it makes them again as it speaks.','[data-a="brain_sleep"]':'Put its brain to sleep now to free memory.',
+ '[data-a="brain_wake"]':'Wake its brain now, so its next reply (and Auto mood) uses it at once.','[data-try="off"]':'A test reply with none of its own little sounds.','[data-try="a little"]':'A test reply with a few of its own sounds.',
+ '[data-try="a lot"]':'A test reply with lots of its own sounds.'};
+function tipAll(){for(const[q,v]of Object.entries(TIPQ))for(const e of document.querySelectorAll(q))if(!e.title)e.title=v;
+ for(const e of document.querySelectorAll('#co_list select'))if(!e.title)e.title='This callout’s priority: 10 plays first; «from file» keeps its own rank.';
+ for(const e of document.querySelectorAll('button[data-sb]'))if(!e.title)e.title='Play «'+e.textContent.trim()+'» on your speakers. Its border shows it waiting, playing, and done.';
+ for(const e of document.querySelectorAll('#guests button')){const x=e.textContent.trim();if(!e.title&&(x==='Approve'||x==='Block'))e.title=x==='Approve'?'Approve: this guest voice may play.':'Block: this guest voice will not play.'}
+ for(const e of document.querySelectorAll('button,select,input,textarea'))if(!e.title){const l=e.closest('label');const x=(l?l.textContent:e.textContent||e.placeholder||'').trim().split(' ').filter(Boolean).join(' ');if(x)e.title=x}}
+tipAll();new MutationObserver(()=>tipAll()).observe(document.body,{childList:true,subtree:true});
 async function say(){const text=$('t').value.trim(); if(!text){st.textContent='Type a line first';return}
  const r=await fetch('/say',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.assign({voice:$('v').value,text},style()))});
  const j=await r.json(); st.textContent=r.ok?('queued'+(j.id?' as line '+j.id:'')+', '+j.queued+' waiting'):('refused: '+(j.error||r.status)); if(r.ok)$('t').value=''; acts()}
@@ -2511,6 +2735,7 @@ async function loadCfg(){try{const r=await fetch('/config');if(!r.ok){$('cst').t
  fill('c_cooldown_s',[[0,'off'],[30,'30 s'],[120,'2 min'],[300,'5 min'],[600,'10 min']],C.cooldown_s==null?120:C.cooldown_s);
  fill('c_idle_park_s',secs([60,300,1800,0]),C.idle_park_s==null?1800:C.idle_park_s);
  fill('c_brain_idle_s',secs([60,300,1800,0]),C.brain_idle_s==null?1800:C.brain_idle_s);
+ fill('c_brain_card_when_ready',[['false','off: stays where «Its brain runs on» says'],['true','on: moves to the card once 3.5 GB of graphics memory is free']],String(!!C.brain_card_when_ready));
  fill('c_brain_gpu_layers',[[0,'the processor (slower, no card)'],[99,C.brain_build==='vulkan'?'the AMD card, through Vulkan (meant for AMD cards only; see the note below)':'the graphics card (faster, uses about 2.5 GB of graphics memory)']],C.brain_gpu_layers==null?0:C.brain_gpu_layers);
  $('amdnote').style.display=C.brain_build==='vulkan'?'':'none';$('amdvoicenote').style.display=C.mode==='amd'?'':'none';
  fill('c_reply_tokens',[[100,'short'],[150,'medium'],[300,'long']],C.reply_tokens==null?150:C.reply_tokens);
@@ -2521,13 +2746,13 @@ async function loadCfg(){try{const r=await fetch('/config');if(!r.ok){$('cst').t
  fill('c_keep_on_disk',[['off','off: kept only until a restart'],['history','its lines and chat, to files'],['all','its lines and chat, and this page’s choices']],C.keep_on_disk||'off');
  KEEP=C.keep_on_disk||'off';if(KEEP==='all')fetch('/page').then(r=>r.json()).then(j=>{const p=j.page||{};for(const k of SR)if(p[k]!=null)$(k).value=p[k];if(p.ca!=null)$('ca').checked=!!p.ca}).catch(()=>{$('cst').textContent='this page could not read its saved choices: the ship\u2019s computer did not answer'});
  const O=C.optins||{};$('op_voice_play').checked=O.voice_play===true;$('op_seed_stash').checked=O.seed_stash===true;$('op_guest_voices').checked=O.guest_voices===true;vp(O.voice_play===true);gvshow(O.guest_voices===true);$('ost').textContent=j.stash_ready?'':'The Seed Stash has not shipped yet: its switch is ready for it.';
- for(const mo of ch.moods){const o=document.createElement('option');o.value=o.textContent=mo;$('mo').appendChild(o);$('cmo').appendChild(o.cloneNode(true))}
+ for(const mo of ch.moods){const o=document.createElement('option');o.value=mo;o.textContent=mo==='auto'?'auto: picked for you':mo;$('mo').appendChild(o);$('cmo').appendChild(o.cloneNode(true))}
  }catch(e){$('cst').textContent='settings did not load: '+e}finally{restore()}}
 const NUM=['cooldown_s','idle_park_s','brain_idle_s','brain_gpu_layers','reply_tokens','guest_volume'];
 async function saveCfg(set,out){out=out||$('cst');const r=await post('/config',{set});
  if(r.ok){const s=r.j.saved||{},k=Object.keys(s);out.textContent=k.length?('saved: '+k.map(x=>x+' '+JSON.stringify(s[x][0])+' → '+JSON.stringify(s[x][1])).join(', ')):'no change';diag()}
  else{out.textContent='not saved: '+(r.j.refused?('refused: '+r.j.refused.join(', ')):(r.j.error||r.status))}}
-for(const k of ['voice','quiet_mode','alarm_sound','cooldown_s','idle_park_s','brain_idle_s','brain_gpu_layers','reply_tokens','delivery','keep_on_disk','cpu_sound','frame','guest_level','guest_volume'])$('c_'+k).addEventListener('change',()=>{const v=$('c_'+k).value;saveCfg({[k]:NUM.includes(k)?+v:v},$('c_'+k).closest('.card').querySelector('.cardst'))});
+for(const k of ['voice','quiet_mode','alarm_sound','cooldown_s','idle_park_s','brain_idle_s','brain_gpu_layers','brain_card_when_ready','reply_tokens','delivery','keep_on_disk','cpu_sound','frame','guest_level','guest_volume'])$('c_'+k).addEventListener('change',()=>{const v=$('c_'+k).value;saveCfg({[k]:NUM.includes(k)?+v:v},$('c_'+k).closest('.card').querySelector('.cardst'))});
 function quietSave(){const a=$('c_qa').value,b=$('c_qb').value;if(a==='off'&&b==='off')saveCfg({quiet:'off'});else if(a==='off'||b==='off')$('cst').textContent='pick both times, or set both to off';else if(a===b)$('cst').textContent='the two times must differ';else saveCfg({quiet:[a,b]})}
 $('c_qa').addEventListener('change',quietSave);$('c_qb').addEventListener('change',quietSave);
 loadCfg();
@@ -2618,6 +2843,14 @@ def serve(computer, port):
                 d.update(diag_extra(computer))
                 d["paused"] = paused_now(computer)
                 self.reply(200, d)
+            elif self.path == "/mood":   # Auto mood's heads-up: what is used now, and what will be used next
+                c, g = AUTO_BRAIN[0], STATS.get("gpu") or {}
+                mode = ((c.cfg.get("brain") or {}).get("mode") if c else None) or "none"
+                ans = brain_answers()
+                self.reply(200, {"mode": mode, "brain": "answers" if ans else ("asleep" if mode == "local" else ("online" if mode == "github" else "off")),
+                                 "on": STATS.get("brain_on") or ("the graphics card" if c and c.cfg.get("brain_gpu") else "the processor"),
+                                 "next": "its brain" if ans else "simple word rules", "card_when_ready": bool(c and c.cfg.get("brain_card_when_ready")),
+                                 "card_free_mb": g.get("vram_free_mb"), "card_ready": card_ready(g), "last": dict(AUTO_LAST)})
             elif self.path == "/parts":   # its parts switches
                 self.reply(200, parts_view(computer))
             elif self.path == "/clips":   # the saved clips for its page: count, size, the size line, history
@@ -2661,7 +2894,7 @@ def serve(computer, port):
                 self.reply(200, core.load_palette(os.path.join(core.NICOLE_DIR, "SOUNDS.md")))
             elif self.path == "/config":
                 self.reply(200, {"config": computer.config_view(), "choices": {"voice": sorted(computer.eng.voices), "quiet_mode": ["hold", "whisper", "silent"],
-                                                                                "alarm_sound": list(ALARMS), "moods": sorted(MOODS - {"whispering"})},
+                                                                                "alarm_sound": list(ALARMS), "moods": ["auto"] + sorted(MOODS - {"whispering"})},
                                  "stash_ready": os.path.exists(os.path.join(core.STASH_DIR, "START.md"))})
             elif self.path == "/diag/report":
                 data = report_text(computer).encode("utf-8")
@@ -2840,6 +3073,7 @@ def main(argv=None):
         print("no voices: the models are missing; run INSTALL.bat", flush=True)
         return 1
     computer = Computer(eng, cfg, os.path.join(LOGS, f"spoken-{datetime.date.today():%Y%m%d}.jsonl"))
+    AUTO_BRAIN[0] = computer   # Auto mood asks this computer's brain
     serve(computer, a.port)
 
 

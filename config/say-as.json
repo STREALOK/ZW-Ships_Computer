@@ -1,0 +1,4 @@
+{
+  "_how": "How its voices say a word: add a line with the word on the left and how to say it on the right, for a name it says oddly. Words inside [tags] are never touched; a change here works on the next line, with no restart.",
+  "_example": "\"Kiro\": \"Keero\""
+}

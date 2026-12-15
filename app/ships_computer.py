@@ -967,6 +967,28 @@ def storm_synth(eng, voice, text, whisper=False, temperature=None):
     return out, sr
 
 
+SAY_AS_FILE = os.path.join(ROOT, "config", "say-as.json")   # the user's pronunciation list: a word, and how to say it
+_SAY_AS = {"mtime": None, "map": {}}
+
+
+def say_as(text):
+    """how its voices say a word (config/say-as.json, word -> how to say it), applied to the words outside tags before
+    any voice speaks; read again whenever the file changes, so an edit works on the next line"""
+    try:
+        mt = os.path.getmtime(SAY_AS_FILE)
+        if mt != _SAY_AS["mtime"]:
+            _SAY_AS.update(mtime=mt, map={k: str(v) for k, v in json.load(open(SAY_AS_FILE, encoding="utf-8")).items() if not k.startswith("_")})
+    except (OSError, ValueError):
+        return text
+    if not _SAY_AS["map"]:
+        return text
+    parts = re.split(r"(\[[^\]]*\])", str(text))
+    for i in range(0, len(parts), 2):
+        for k, v in _SAY_AS["map"].items():
+            parts[i] = re.sub(r"(?i)\b" + re.escape(k) + r"\b", lambda m, v=v: v, parts[i])
+    return "".join(parts)
+
+
 HOLD_RE = re.compile(r"\b(\w*([a-z])\2\2\w*)([.!?…,]*)", re.I)   # a stretched word: one letter three times or more
 
 
@@ -1024,6 +1046,7 @@ def hold_synth(eng, voice, text, whisper=False, temperature=None):
 
 def cached_synth(eng, voice, text, whisper=False, temperature=None, hold=True):
     """acted lines are saved by voice, variety, whisper and text; a repeat plays the saved file at once"""
+    text = say_as(text)   # the user's pronunciation list (config/say-as.json)
     if eng.voices.get(voice, ("", None))[0] != "cbox":
         return eng.synth(voice, text, whisper, temperature)
     if SPACED_RE.search(text):

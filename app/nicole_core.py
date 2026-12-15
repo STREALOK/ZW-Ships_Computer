@@ -325,6 +325,37 @@ def stretch_words(text, pal, max_n=1):
     return "".join(parts)
 
 
+STORM_SOUNDS = ("gasp", "laugh", "chuckle", "sigh", "groan", "clear throat")
+MOOD_PAIRS = (("fear", "angry"), ("surprised", "happy"), ("dramatic", "fear"), ("sarcastic", "happy"), ("angry", "dramatic"))
+WILD_ASK = re.compile(r"\b(play(ing)? (around|with)|go(ing)? (wild|nuts|crazy)|wild|unhinged|emphasi[sz]e?|emphasis|tag storms?|(lots|tons|loads) of tags)\b", re.I)
+
+
+def storm(rng, n):
+    """one tag storm of n sounds; each sound repeats the last one about half the time, so runs form; mostly touching
+    (one blended take), now and then a space (a beat between)"""
+    out = [rng.choice(STORM_SOUNDS)]
+    while len(out) < n:
+        out.append(out[-1] if rng.random() < 0.5 else rng.choice(STORM_SOUNDS))
+    return "".join(("" if i == 0 or x == out[i - 1] or rng.random() < 0.75 else " ") + f"[{x}]" for i, x in enumerate(out))
+
+
+def wild_storms(text, rng, pal=None):
+    """a play or emphasis ask: storms through the reply (one to open it, more between sentences), a mood pair in one
+    sentence, stretched words, and often a storm to close; its words stay its own (pure; selftested)"""
+    sents = [s for s in re.split(r"(?<=[.!?…])\s+", str(text).strip()) if s] or [""]
+    sents[0] = storm(rng, rng.randint(4, 9)) + " " + sents[0]
+    for i in range(1, len(sents)):
+        if rng.random() < 0.6:
+            sents[i] = storm(rng, rng.randint(2, 6)) + " " + sents[i]
+    j = rng.randrange(len(sents))
+    a, b = rng.choice(MOOD_PAIRS)
+    sents[j] = re.sub(r"^((?:\[[a-z ]+\])*\s*)", lambda m: m.group(1) + f"[{a}] [{b}] ", sents[j], count=1)
+    text = stretch_words(" ".join(sents), pal or load_palette(), 2)
+    if rng.random() < 0.7:
+        text = text.rstrip() + " " + storm(rng, rng.randint(3, 7))
+    return text
+
+
 def perform(reply, msg="", level="off", pal=None):
     """how it says it (his ask, 27 Nov 2026): every sound, hesitation, word and stretch he asked for goes into its reply,
     in his order and his spelling, then «Its delivery» adds some of its own (a little, a lot); its words stay its own, and
@@ -391,6 +422,8 @@ def perform(reply, msg="", level="off", pal=None):
             sents[j] = ("[" + t + "] " + sents[j]) if pal["sounds"].get(t) == "start" else (sents[j] + " [" + t + "]")
             have += 1
         text = " ".join(sents)
+    if WILD_ASK.search(low):   # a play or emphasis ask: tag storms mixed and mingled
+        text = wild_storms(text, rng, pal)
     if ("stretch", "") in items and not re.search(r"([a-z])\1\1", text.lower()):
         text = stretch_words(text, pal, 1)
         if not re.search(r"([a-z])\1\1", text.lower()):
@@ -993,6 +1026,7 @@ def selftest():
         if not cond:
             fails.append(name)
     pal = load_palette(os.path.join(tempfile.gettempdir(), "no-such-sounds.md"))
+    chk("a play ask gets a tag storm", re.search(r"(\[[a-z ]+\]){2,}", perform("Sure, captain.", "play around and emphasise with your voice", "off", pal)))
     msg = "do a long uhmmm and then sigh"
     out = perform("Sure thing, captain! Here you go.", msg, "off", pal)
     chk("perform order", out.startswith("Uhmmm...") and out.index("Uhmmm") < out.index("[sigh]") and missing_parts(asked_items(msg), out) == [])

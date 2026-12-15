@@ -209,7 +209,10 @@ DEFAULTS = {
     "optins": {"voice_play": False, "seed_stash": False, "guest_voices": False},   # off unless chosen: at install, by OPT-INS.bat or on its page
     "persona": ("You are Z, the ship's computer: warm, witty, a little cheeky and playful, and fond of {captain}. "
                 "You speak out loud, so answer in one to three short sentences of plain speech, with no lists, no emoji "
-                "and no markdown. You may use a laugh or a chuckle written as [laugh] or [chuckle] now and then. "
+                "and no markdown. Your sounds are written in square brackets: [laugh], [chuckle], [gasp], [sigh], [groan], "
+                "[clear throat], and moods: [angry], [fear], [happy], [surprised], [dramatic], [sarcastic], [crying], [whispering]. "
+                "Use one now and then. When {captain} asks you to play or emphasise, go wild: strings of sounds like "
+                "[gasp][gasp][laugh][laugh][chuckle], stretched words like sooo and nooo, and CAPS. "
                 "Call the user {captain} or captain."),
     "greetings": ["Ship's computer online. Good to see you, {captain}.",
                   "[chuckle] Back again, {captain}? Systems up and listening.",
@@ -453,7 +456,10 @@ def selftest():
     ok &= sentences("Hi! How are you? Fine.") == ["Hi!", "How are you?", "Fine."]
     ok &= auto_rules("I'm SO scared, help!") == ("fear", "angry") and auto_rules("Thanks, that's great.") == ("happy", "") and auto_rules("A plain line.") == ("", "")
     ok &= tag_free_key("[angry] Hello,  there!") == tag_free_key("Hello there") == "hello there"
-    ok &= tag_free_key("[angry] Hello, there! And more", 0) == "hello there and more" and auto_style("Hello there.", 0) == "Hello there."
+    ok &= tag_free_key("[angry] Hello, there! And more", 0) == "hello there and more"
+    ok &= storm_parts("[gasp][gasp][laugh] oh yooou") == [("text", "[gasp][gasp][laugh] oh yooou", False)]
+    ok &= storm_parts("[gasp] [gasp] [laugh][laugh] oh yooou") == [("sound", "gasp", False), ("sound", "gasp", False), ("text", "[laugh][laugh] oh yooou", False)]
+    ok &= not SPACED_RE.search("[laugh][laugh] hi") and bool(SPACED_RE.search("[laugh] [laugh] hi")) and auto_style("Hello there.", 0) == "Hello there."
     ok &= untag("[sigh] Fine. [chuckle] There.") == "Fine. There."
     ok &= casual_chunks("Hi! How are you? Fine.") == ["Hi! How are you? Fine."]
     ok &= diag_state({"busy_pct": 100, "vram_used_mb": 7516, "vram_total_mb": 8192, "vram_free_mb": 676}, {}, 9.0, 20, 8, True)["verdict"] == "slow"
@@ -882,10 +888,89 @@ def ref_stamp(ref):
         return ""
 
 
+SPACED_RE = re.compile(r"\[(?:gasp|laugh|chuckle|sigh|groan|clear throat)\]\s+\[(?:gasp|laugh|chuckle|sigh|groan|clear throat)\]", re.I)
+STORM_RE = re.compile(r"(?:\[(?:gasp|laugh|chuckle|sigh|groan|clear throat)\]\s*){2,}", re.I)
+SOUND_CARRIER = {"gasp": ("Ah!", "Oh!", "Hah!"), "laugh": ("Haha!", "Hahaha!", "Ha ha!"), "chuckle": ("Heh.", "Hehe.", "Mm-hm."),
+                 "sigh": ("Hm.", "Haah.", "Mm."), "groan": ("Ugh.", "Uhh.", "Nngh."), "clear throat": ("Ahem.", "Hm-hm.")}
+
+
+def storm_parts(text):
+    """a line cut into its tag storms and its words, as (kind, value, joined) (pure; selftested): sound tags with a space
+    between, «[laugh] [laugh]», are exclaimed one by one with a beat between; tags that touch, «[laugh][laugh][chuckle]»,
+    are one blended take flowing into the words after them; mood tags ride along with the words that follow them"""
+    parts, pos, carry = [], 0, ""
+
+    def words(seg):
+        nonlocal carry
+        seg = (carry + " " + seg).strip()
+        if re.sub(r"\[[^\]]*\]", " ", seg).strip():
+            parts.append(("text", seg, False))
+            carry = ""
+        else:
+            carry = seg
+    for m in STORM_RE.finditer(text):
+        if text[pos:m.start()].strip():
+            words(text[pos:m.start()])
+        g, runs = m.group(0), []
+        for x in re.finditer(r"\[([a-z ]+)\]", g, re.I):
+            if runs and x.start() > 0 and g[x.start() - 1] == "]":
+                runs[-1].append(x.group(1).lower())
+            else:
+                runs.append([x.group(1).lower()])
+        for r in runs:
+            parts.append(("sound", r[0], False) if len(r) == 1 else ("blend", "".join(f"[{y}]" for y in r), False))
+        pos = m.end()
+    if text[pos:].strip() or carry:
+        words(text[pos:])
+    out = []
+    for p in parts:
+        if out and out[-1][0] == "blend" and p[0] == "text":
+            out[-1] = ("text", out[-1][1] + " " + p[1], False)
+        else:
+            out.append(p)
+    return out
+
+
+def trim_quiet(a, sr, thr=0.02):
+    """a sound without its leading and trailing quiet (20 ms kept at each end)"""
+    import numpy as np
+    a = np.asarray(a, dtype=np.float32).ravel()
+    idx = np.where(np.abs(a) > thr * (float(np.max(np.abs(a))) or 1.0))[0]
+    if not len(idx):
+        return a
+    pad = int(0.02 * sr)
+    return a[max(0, idx[0] - pad):min(len(a), idx[-1] + pad)]
+
+
+def storm_synth(eng, voice, text, whisper=False, temperature=None):
+    """spaced sound tags played sound by sound, each a short take of its own in this voice (a few takes each, saved, so
+    repeats differ and come fast), with a beat between; a touching run stays one blended take"""
+    import numpy as np
+    out, sr = None, None
+    for kind, val, _ in storm_parts(text):
+        if kind == "sound":
+            a, s = cached_synth(eng, voice, f"[{val}] " + random.choice(SOUND_CARRIER.get(val, ("Hm.",))), whisper, temperature)
+            a = trim_quiet(a, s)
+        elif kind == "blend":
+            last = re.findall(r"\[([a-z ]+)\]", val)[-1]
+            a, s = cached_synth(eng, voice, val + " " + random.choice(SOUND_CARRIER.get(last, ("Hm.",))), whisper, temperature)
+            a = trim_quiet(a, s)
+        else:
+            a, s = cached_synth(eng, voice, val, whisper, temperature)
+            a = np.asarray(a, dtype=np.float32).ravel()
+        sr = sr or s
+        out = a if out is None else np.concatenate([out, np.zeros(int(sr * (0.12 if kind == "text" else random.uniform(0.06, 0.14))), np.float32), a])
+    if out is None:
+        return cached_synth(eng, voice, re.sub(r"\[[^\]]*\]", " ", text).strip() or "Hm.", whisper, temperature)
+    return out, sr
+
+
 def cached_synth(eng, voice, text, whisper=False, temperature=None):
     """acted lines are saved by voice, variety, whisper and text; a repeat plays the saved file at once"""
     if eng.voices.get(voice, ("", None))[0] != "cbox":
         return eng.synth(voice, text, whisper, temperature)
+    if SPACED_RE.search(text):
+        return storm_synth(eng, voice, text, whisper, temperature)   # spaced sound tags, each exclaimed; touching tags stay one take
     stamp = getattr(eng, "cbox_stamp", {}).get(voice[2:] if voice.startswith("c:") else voice, "")
     p = os.path.join(CACHE_DIR, hashlib.sha1(f"{voice}|{stamp}|{temperature or ''}|{whisper}|{text}".encode("utf-8")).hexdigest() + ".wav")
     try:

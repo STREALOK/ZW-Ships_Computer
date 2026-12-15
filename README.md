@@ -292,6 +292,18 @@ Files already in place are checked and kept, not downloaded again.
 
 ## Uninstall
 
+Run `UNINSTALL.bat`.
+It asks about each part first:
+- the program, with the parts it downloaded to run (voice models, Python and its libraries): removed unless you say no;
+- its Elite Observatory plugin: removed unless you say no (Windows asks your permission once);
+- your saved clips, the voices you added, what it remembers and your notes, your settings, its saved copies of spoken lines and its logs, its folder in your user files, and a saved GitHub token: all kept unless you say yes.
+
+Any of its own files you changed (a note, a voice) counts as yours and is kept.
+It shows what it will remove and what it will keep, and removes nothing until you type YES.
+Only then does it stop the ship's computer (close Elite Observatory when it asks) and remove what you chose.
+To see the list without removing anything: `UNINSTALL.bat -DryRun`.
+
+By hand, the same thing is:
 1. Run `STOP.bat`.
 2. Delete this folder.
 3. Delete `ObservatoryNicole.eop` from Elite Observatory's `plugins` folder.

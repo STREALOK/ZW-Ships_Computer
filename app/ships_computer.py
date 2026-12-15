@@ -459,7 +459,9 @@ def selftest():
     ok &= tag_free_key("[angry] Hello, there! And more", 0) == "hello there and more"
     ok &= storm_parts("[gasp][gasp][laugh] oh yooou") == [("text", "[gasp][gasp][laugh] oh yooou", False)]
     ok &= storm_parts("[gasp] [gasp] [laugh][laugh] oh yooou") == [("sound", "gasp", False), ("sound", "gasp", False), ("text", "[laugh][laugh] oh yooou", False)]
-    ok &= not SPACED_RE.search("[laugh][laugh] hi") and bool(SPACED_RE.search("[laugh] [laugh] hi")) and auto_style("Hello there.", 0) == "Hello there."
+    ok &= not SPACED_RE.search("[laugh][laugh] hi") and bool(SPACED_RE.search("[laugh] [laugh] hi"))
+    ok &= hold_parts("Sooo... my rifle jammed.") == [("hold", "Sooo..."), ("text", "my rifle jammed.")] and hold_parts("A plain line.") == [("text", "A plain line.")]
+    ok &= hold_parts("[groan] Okay.") == [("text", "[groan] Okay.")] and hold_count("sooo") == 1 and hold_count("iiiiiiiii") == 4 and auto_style("Hello there.", 0) == "Hello there."
     ok &= untag("[sigh] Fine. [chuckle] There.") == "Fine. There."
     ok &= casual_chunks("Hi! How are you? Fine.") == ["Hi! How are you? Fine."]
     ok &= diag_state({"busy_pct": 100, "vram_used_mb": 7516, "vram_total_mb": 8192, "vram_free_mb": 676}, {}, 9.0, 20, 8, True)["verdict"] == "slow"
@@ -965,12 +967,69 @@ def storm_synth(eng, voice, text, whisper=False, temperature=None):
     return out, sr
 
 
-def cached_synth(eng, voice, text, whisper=False, temperature=None):
+HOLD_RE = re.compile(r"\b(\w*([a-z])\2\2\w*)([.!?…,]*)", re.I)   # a stretched word: one letter three times or more
+
+
+def hold_parts(text):
+    """a line cut at its stretched words, as (kind, value): «Sooo... my rifle?» gives a held word «Sooo...» and the words
+    after it; tags never count as stretched (pure; selftested)"""
+    parts, pos = [], 0
+    for m in HOLD_RE.finditer(text):
+        if re.search(r"\[[^\]]*$", text[:m.start()]):
+            continue   # inside a tag
+        if text[pos:m.start()].strip():
+            parts.append(("text", text[pos:m.start()].strip()))
+        parts.append(("hold", m.group(0)))
+        pos = m.end()
+    if text[pos:].strip():
+        parts.append(("text", text[pos:].strip()))
+    return parts
+
+
+def hold_count(word):
+    """how often the vowel's middle repeats: three letters once, more letters more, capped at four"""
+    run = max(len(m.group(0)) for m in re.finditer(r"([a-z])\1+", word.lower()))
+    return min(4, 1 + max(0, run - 3) // 2)
+
+
+def sustain(a, sr, n):
+    """the held note: the word's steady middle (35 to 65 %) repeated n times with 30 ms blends, at its own speed, so it
+    never sounds slowed down"""
+    import numpy as np
+    v = trim_quiet(a, sr)
+    k0, k1, xf = int(len(v) * 0.35), int(len(v) * 0.65), int(0.03 * sr)
+    grain = v[k0:k1]
+    if len(grain) <= 2 * xf:
+        return v
+    fade = np.linspace(0.0, 1.0, xf, dtype=np.float32)
+    held = v[:k1].copy()
+    for _ in range(n):
+        held[-xf:] = held[-xf:] * (1 - fade) + grain[:xf] * fade
+        held = np.concatenate([held, grain[xf:]])
+    return np.concatenate([held, v[k1:]])
+
+
+def hold_synth(eng, voice, text, whisper=False, temperature=None):
+    """a line with stretched words: each stretched word is its own take with its vowel held at its own speed, the rest as
+    usual, stitched with a short beat"""
+    import numpy as np
+    out, sr = None, None
+    for kind, val in hold_parts(text):
+        a, s = cached_synth(eng, voice, val, whisper, temperature, hold=False)
+        a = sustain(a, s, hold_count(val)) if kind == "hold" else np.asarray(a, dtype=np.float32).ravel()
+        sr = sr or s
+        out = a if out is None else np.concatenate([out, np.zeros(int(sr * 0.06), np.float32), a])
+    return (out, sr) if out is not None else cached_synth(eng, voice, text, whisper, temperature, hold=False)
+
+
+def cached_synth(eng, voice, text, whisper=False, temperature=None, hold=True):
     """acted lines are saved by voice, variety, whisper and text; a repeat plays the saved file at once"""
     if eng.voices.get(voice, ("", None))[0] != "cbox":
         return eng.synth(voice, text, whisper, temperature)
     if SPACED_RE.search(text):
         return storm_synth(eng, voice, text, whisper, temperature)   # spaced sound tags, each exclaimed; touching tags stay one take
+    if hold and any(k == "hold" for k, _ in hold_parts(text)):
+        return hold_synth(eng, voice, text, whisper, temperature)   # stretched words held at its own speed
     stamp = getattr(eng, "cbox_stamp", {}).get(voice[2:] if voice.startswith("c:") else voice, "")
     p = os.path.join(CACHE_DIR, hashlib.sha1(f"{voice}|{stamp}|{temperature or ''}|{whisper}|{text}".encode("utf-8")).hexdigest() + ".wav")
     try:
@@ -2577,6 +2636,8 @@ table{width:100%;border-collapse:collapse;font-size:12px}td{padding:3px 4px;bord
 <div class="row"><button id="rep">Copy diagnostic report</button></div></div>
 <div class="card" data-tab="core"><h3>Say it word for word <span class="small">it says exactly what you type</span></h3>
 <textarea id="t" placeholder="Type a line, Enter to speak (Shift+Enter for a new line)"></textarea>
+<div class="row" id="tagrow" style="flex-wrap:wrap;gap:4px;align-items:center"><span class="small">Add:</span></div>
+<div class="small">A tag goes in where your cursor is, replacing anything highlighted. Tags that touch blend into one take; a space between gives each its own beat.</div>
 <div class="row"><select id="v"></select><button id="go">Speak</button><button id="sk">Skip</button><button id="pz" title="pause it on your speakers: Resume carries on from the same point">Pause</button></div>
 <div class="row"><label class="f">Whisper<select id="wh"><option value="off">off</option><option value="on">on</option><option value="quiet">in quiet hours</option></select></label>
 <label class="f">Mood<select id="mo"><option value="">none</option></select></label>
@@ -2654,6 +2715,11 @@ const SR=['wh','mo','in','pa','va','al'];
 function restore(){for(const k of SR){const v=LS.get(k,null);if(v!==null)$(k).value=v}$('ca').checked=!!LS.get('ca',false)}
 for(const k of SR)$(k).addEventListener('change',()=>LS.set(k,$(k).value)); $('ca').addEventListener('change',()=>LS.set('ca',$('ca').checked));
 function style(){return {whisper:$('wh').value,mood:$('mo').value,intensity:+$('in').value,pause_ms:+$('pa').value,temperature:+$('va').value,casual:$('ca').checked,alarm:$('al').value}}
+function putTag(s){const x=$('t');const a=(x.selectionStart==null)?x.value.length:x.selectionStart,b=(x.selectionEnd==null)?a:x.selectionEnd;x.setRangeText(s,a,b,'end');x.focus();x.dispatchEvent(new Event('input'))}
+for(const[tg,d]of [['laugh','a laugh'],['chuckle','a chuckle'],['gasp','a gasp'],['sigh','a sigh'],['groan','a groan'],['clear throat','a throat-clear'],['angry','mood: angry'],['fear','mood: fear'],['happy','mood: happy'],['surprised','mood: surprised'],['dramatic','mood: dramatic'],['sarcastic','mood: sarcastic'],['crying','mood: crying'],['whispering','whisper the rest of the line'],[' ','a space: tags with a space between get a beat each']]){
+ const b=document.createElement('button');b.type='button';b.textContent=tg===' '?'space':'['+tg+']';b.style.cssText='padding:2px 7px;font-size:12px';
+ b.title=tg===' '?'Add a space where your cursor is: tags with a space between get a beat each; tags that touch blend into one take.':'Add ['+tg+'] where your cursor is ('+d+'), replacing anything highlighted.';
+ b.addEventListener('mousedown',e=>e.preventDefault());b.onclick=()=>putTag(tg===' '?' ':'['+tg+']');$('tagrow').appendChild(b)}
 async function moodLine(){let j=null,err='';try{const r=await fetch('/mood');if(r.ok)j=await r.json();else{err='the ship’s computer gave an error ('+r.status+')';$('mo_st').textContent='Mood heads-up: '+err+'.'}}catch(e){err='the ship’s computer does not answer ('+e.message+')';$('mo_st').textContent='Mood heads-up: '+err+'.'}
  const one=(sel,st,what)=>{const m=$(sel).value;if(!m)return 'No mood: '+what+' is said plainly.';
   if(m!=='auto')return 'Mood «'+m+'», strength '+st+': '+(st==1?'one ['+m+'] tag at the start.':st==2?'a ['+m+'] tag before every sentence.':'a tag before every sentence, and full stops become exclamation marks.');

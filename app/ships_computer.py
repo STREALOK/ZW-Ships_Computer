@@ -253,6 +253,28 @@ def sentences(text):
     return [s for s in re.split(r"(?<=[.!?])\s+", text) if s.strip()]
 
 
+MAX_PIECE = 240   # the longest go the voice makes (16 Dec 2026, the long-read plan): a longer one loops or cuts off
+
+
+def split_long(s, limit=MAX_PIECE):
+    """a sentence too long for one go (a long read with no full stops) is cut at its last clause break before the limit
+    (; or :, then a comma, then a dash), else at its last space; never inside a [tag], and no word is lost (selftested)"""
+    out = []
+    while len(s) > limit:
+        w, cut = s[:limit + 1], 0
+        for pat in (r"[;:]\s", r",\s", r"\s[-\u2013\u2014]\s", r"\s"):
+            ends = [m.end() for m in re.finditer(pat, w) if m.start() >= limit * 0.4 and w.rfind("[", 0, m.start()) <= w.rfind("]", 0, m.start())]
+            if ends:
+                cut = ends[-1]
+                break
+        cut = cut or limit
+        out.append(s[:cut].rstrip())
+        s = s[cut:].lstrip()
+    if s.strip():
+        out.append(s)
+    return out
+
+
 def casual_chunks(text, limit=220):
     """casual pace: sentences joined into chunks of up to `limit` characters, so a chat line is made in one or two goes
     with short pauses; announcements keep one sentence per go, with a beat between them"""
@@ -454,6 +476,11 @@ def selftest():
     ok &= clean("see https://x.y/z now") == "see link now"
     ok &= clean("a " * 200, cap=20).endswith(".") and len(clean("a " * 200, cap=20)) <= 21
     ok &= sentences("Hi! How are you? Fine.") == ["Hi!", "How are you?", "Fine."]
+    _long = ("I kept walking, " * 95).strip() + " and then the road ran out"   # about 1,500 characters and no full stop
+    _book = (("A short line. " * 40) + _long + ". " + ("[sigh] Then " + "on and on, " * 30 + "the end. ") * 60)[:20000].rsplit(" ", 1)[0]
+    for _pace in ([False, True, "auto"] if "auto_pieces" in globals() else [False, True]):
+        _ps = live_pieces(_book, _pace) if "live_pieces" in globals() else [q for p in (casual_chunks(_book) if _pace else sentences(_book)) for q in split_long(p)]
+        ok &= all(len(p) <= MAX_PIECE and p.count("[") == p.count("]") for p in _ps) and " ".join(_ps).split() == _book.split()
     ok &= auto_rules("I'm SO scared, help!") == ("fear", "angry") and auto_rules("Thanks, that's great.") == ("happy", "") and auto_rules("A plain line.") == ("", "")
     ok &= tag_free_key("[angry] Hello,  there!") == tag_free_key("Hello there") == "hello there"
     ok &= tag_free_key("[angry] Hello, there! And more", 0) == "hello there and more"
@@ -2205,7 +2232,7 @@ class Box:
             self._line_held = gate_take(self.player.line_gate, "line")   # one line at a time on the speakers, start to end
             act(opts.get("id"), state="speaking", started=now_iso(), waited_ms=round(waited * 1000))
             self.player.skip.clear()
-            parts, chunks = (casual_chunks(text) if casual else sentences(text)), queue.Queue(maxsize=2)
+            parts, chunks = [q for p in (casual_chunks(text) if casual else sentences(text)) for q in split_long(p)], queue.Queue(maxsize=2)
             roles = ["acted"] * len(parts)
             fr = opts.get("frame") if isinstance(opts.get("frame"), dict) else None
             if fr:   # the who-said-it frame: who, task, request (or a test's intent), the mini-chime, the message, then any play

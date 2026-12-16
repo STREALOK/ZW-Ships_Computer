@@ -507,7 +507,7 @@ def selftest():
 
         def quiet_now(self):
             return False
-    ok &= page_line({"text": "Hi."}, _C()) == ("c:nicole", "Hi.", False, True, {"pause_ms": 0, "temperature": None, "alarm": "", "source": "page"})
+    ok &= page_line({"text": "Hi."}, _C()) == ("c:nicole", "Hi.", False, True, {"pause_ms": 0, "temperature": None, "alarm": "", "source": "page", "cap": 50000})
     ok &= page_line({"text": "Hi.", "pace": "steady"}, _C())[3] is False and page_line({"text": "Hi.", "whisper": "on", "casual": False}, _C())[2:4] == (True, False)
     ok &= page_line({"text": "Hi.", "whisper": "quiet", "voice": "k:af_nicole"}, _C())[:3] == ("k:af_nicole", "Hi.", False)
     ok &= now_line() == "Now: quiet, and ready."
@@ -1459,6 +1459,7 @@ def page_line(body, computer):
     casual = bool(body["casual"]) if "casual" in body else body.get("pace") != "steady"
     opts = style_opts(body)
     opts["source"] = "page"
+    opts.setdefault("cap", 50000)   # the user's own typed text is read whole (long reads were cut at the 300-character default)
     return v, text, whisper, casual, opts
 
 
@@ -3087,7 +3088,7 @@ def serve(computer, port):
             if not self.headers.get("Content-Type", "").startswith("application/json"):
                 self.reply(415, {"error": "json only"})
                 return
-            n = min(int(self.headers.get("Content-Length", "0") or 0), 8192)
+            n = min(int(self.headers.get("Content-Length", "0") or 0), 4_000_000)   # long pastes and whole texts read in full (was 8 KB; 16 Dec 2026)
             try:
                 body = json.loads(self.rfile.read(n) or b"{}")
             except ValueError:

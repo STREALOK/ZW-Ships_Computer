@@ -1,0 +1,29 @@
+name: Spoken language checks
+on:
+  push:
+    branches: ['serenity/spoken-languages-20261220']
+    paths: ['app/**', 'tests/test_pronunciation.py', 'docs/pronunciation.md', 'install/shipped-files.txt', '.github/workflows/pronunciation.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  speech:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check source and show release fingerprints
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 - <<'PY'
+          from pathlib import Path
+          from hashlib import sha256
+          for file in ('README.md','app/pronunciation.py','app/say.py','app/ships_computer.py','docs/pronunciation.md','tests/test_pronunciation.py','.github/workflows/pronunciation.yml'):
+              p = Path(file)
+              if p.exists():
+                  print('STAMP',sha256(p.read_bytes().replace(b'\r\n', b'\n')).hexdigest(), file)
+          PY
+      - name: Pure Python checks
+        run: python3 -B -m unittest discover -s tests -p 'test_pronunciation.py' -v

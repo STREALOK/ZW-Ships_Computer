@@ -1075,9 +1075,10 @@ def hold_synth(eng, voice, text, whisper=False, temperature=None):
     return (out, sr) if out is not None else cached_synth(eng, voice, text, whisper, temperature, hold=False)
 
 
-def cached_synth(eng, voice, text, whisper=False, temperature=None, hold=True):
+def cached_synth(eng, voice, text, whisper=False, temperature=None, hold=True, exact=False):
     """acted lines are saved by voice, variety, whisper and text; a repeat plays the saved file at once"""
-    text = say_as(text)   # the user's pronunciation list (config/say-as.json)
+    if not exact:
+        text = say_as(text)   # exact readings already have final words
     if eng.voices.get(voice, ("", None))[0] != "cbox":
         return eng.synth(voice, text, whisper, temperature)
     if SPACED_RE.search(text):
@@ -1494,6 +1495,8 @@ def page_line(body, computer):
     whisper = w == "on" or (w == "quiet" and computer.quiet_now())
     casual = bool(body["casual"]) if "casual" in body else body.get("pace") != "steady"
     opts = style_opts(body)
+    if opts.get("language") == "exact":
+        opts["exact_reading"] = body.get("_exact_reading") or speech.exact(text, v)
     opts["source"] = "page"
     opts.setdefault("cap", 50000)   # the user's own typed text is read whole (long reads were cut at the 300-character default)
     return v, text, whisper, casual, opts
@@ -2180,6 +2183,8 @@ def guest_pick(voice, voices, chat=""):
 
 def message_plan(text, casual, voice, opts):
     """Display, reading and mode stay paired. Never transform frames, guests or play."""
+    if "exact_reading" in opts:
+        return [(text, opts["exact_reading"], "exact")]
     plan, tables = [], {}
     sections = opts.get("sections") or [(text, opts.get("language", ""))]
     for original, mode in sections:
@@ -2319,6 +2324,8 @@ class Box:
                             m, sr = make_play_marker()
                             w, sr2 = cached_synth(self.eng, pv, "Play.", False, None)
                             a = np.concatenate([m, np.asarray(w, dtype=np.float32)]).astype(np.float32) if sr == sr2 else m
+                        elif "exact_reading" in opts:
+                            a, sr = cached_synth(self.eng, voice, s, whisper, opts.get("temperature"), exact=True)
                         elif role == "plain":
                             a, sr = cached_synth(self.eng, pv, s, False, None)
                         else:
@@ -2506,6 +2513,8 @@ class Computer:
         if (style.get("alarm") or priority == "high") and getattr(self.eng, "cpu_only", False) and v.startswith("c:"):
             v = self.eng.pick(self.cfg.get("fallback_voice"), "k:af_nicole")   # an urgent line never waits on the slow processor voice
         opts = style_opts(style)
+        if lang == "exact":
+            opts["exact_reading"] = style.get("_exact_reading") or speech.exact(text, v)
         opts["kind"] = "notice"
         opts.update({k: style[k] for k in ("cap", "source") if k in style})   # a chat's request keeps its own cap
         if isinstance(style.get("frame"), dict):   # the who-said-it frame, and any play (its guest only with the guest-voices opt-in)
@@ -2737,7 +2746,7 @@ table{width:100%;border-collapse:collapse;font-size:12px}td{padding:3px 4px;bord
 <div class="small">A tag goes in where your cursor is, replacing anything highlighted. Tags that touch blend into one take; a space between gives each its own beat.</div>
 <div class="row"><select id="v"></select>
 <label title="Direct lines only. Approximate sounds for English voices. Type text in the selected language.">Pronunciation
-<select id="speechLang" autocomplete="off"><option value="">As written</option><option value="la">Latin · Church</option><option value="la-classical">Latin · Classical</option><option value="el">Modern Greek</option></select></label>
+<select id="speechLang" autocomplete="off"><option value="">As written</option><option value="la">Latin · Church</option><option value="la-classical">Latin · Classical</option><option value="el">Modern Greek</option><option value="exact">Exact · local list only</option></select></label>
 <button id="go">Speak</button><button id="sk">Skip</button><button id="pz" title="pause it on your speakers: Resume carries on from the same point">Pause</button></div>
 <div class="row"><label class="f">Whisper<select id="wh"><option value="off">off</option><option value="on">on</option><option value="quiet">in quiet hours</option></select></label>
 <label class="f">Mood<select id="mo"><option value="">none</option></select></label>
@@ -3177,9 +3186,19 @@ def serve(computer, port):
                     self.reply(400, {"error": "expected an object"})
                     return
                 try:
-                    speech.language(body.get("language"))
-                except ValueError:
-                    self.reply(400, {"error": speech.ERROR})
+                    mode = speech.language(body.get("language"))
+                    if mode == "exact":
+                        # Require the requested voice. Never redirect a rehearsed line on fallback.
+                        v = body.get("voice")
+                        if (not isinstance(v, str) or v not in computer.eng.voices
+                                or not isinstance(body.get("text"), str)):
+                            raise ValueError("Select an available voice and provide a line.")
+                        if body.get("frame") or body.get("priority") == "high" or body.get("alarm"):
+                            raise ValueError("Exact readings support unframed, normal lines only.")
+                        body.update(mood="", intensity=0, cap=240)
+                        body["_exact_reading"] = speech.exact(body["text"], v)
+                except ValueError as exc:
+                    self.reply(400, {"error": str(exc)})
                     return
             if self.path == "/announce":
                 self.reply(200, computer.announce(str(body.get("text", "")), str(body.get("priority", "normal")), str(body.get("voice") or "") or None,
@@ -3258,7 +3277,16 @@ def serve(computer, port):
                     return
                 o = {"source": "rest", "cap": 1200}
                 if r.get("sections"):
-                    o.update(sections=r["sections"], cap=50000)
+                    if any(mode == "exact" for _, mode in r["sections"]):
+                        try:
+                            if r["voice"] not in computer.eng.voices:
+                                raise ValueError("Selected voice is unavailable.")
+                            o["exact_reading"] = speech.exact(r["text"], r["voice"])
+                        except ValueError as exc:
+                            self.reply(400, {"error": str(exc)})
+                            return
+                    else:
+                        o.update(sections=r["sections"], cap=50000)
                 computer.box.say(r["voice"], r["text"], whisper=r["whisper"], opts=o)
                 self.reply(200, {"queued": True, "id": o.get("id"), "from_piece": r["from_piece"]})
             elif self.path in ("/lab", "/lab/try"):   # the Sound lab (the voice-play opt-in)

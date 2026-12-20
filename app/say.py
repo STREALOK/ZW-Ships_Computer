@@ -20,7 +20,7 @@ def main():
     ap.add_argument("--high", action="store_true")
     ap.add_argument("--casual", action="store_true")
     ap.add_argument("--voice", default="")
-    ap.add_argument("--language", "--lang", choices=speech.MODES, help="pronounce this line only: Church Latin, Classical Latin, Modern Greek")
+    ap.add_argument("--language", "--lang", choices=speech.MODES, help="pronounce this line only: Church Latin, Classical Latin, Modern Greek or an exact local line")
     ap.add_argument("--preview", action="store_true", help="show the English reading without sending a line (use --voice for local words)")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--chat", default="", help="the chat, script or program this comes from, said in the frame")
@@ -33,7 +33,11 @@ def main():
     a = ap.parse_args()
     body = {"text": a.text, "priority": "high" if a.high else "normal", "pace": "casual" if a.casual else "steady"}
     if a.preview:
-        print(json.dumps({"text": a.text, "reading": speech.render(a.text, a.language, a.voice)}, ensure_ascii=False))
+        try:
+            reading = speech.render(a.text, a.language, a.voice)
+        except ValueError as exc:
+            ap.error(str(exc))
+        print(json.dumps({"text": a.text, "reading": reading}, ensure_ascii=not sys.stdout.isatty()))
         return 0
     if a.language:
         body["language"] = a.language

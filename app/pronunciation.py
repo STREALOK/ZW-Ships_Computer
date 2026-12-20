@@ -9,9 +9,9 @@ from pathlib import Path
 import re
 import unicodedata as ud
 
-MODES = ("la", "la-classical", "el")
+MODES = ("la", "la-classical", "el", "exact")
 ALIASES = {"la-ecclesiastical": "la", "el-gr": "el"}
-ERROR = "language must be la, la-classical, el or empty"
+ERROR = "language must be la, la-classical, el, exact or empty"
 
 
 def language(value):
@@ -215,8 +215,20 @@ def tokens(text, mode, words):
         yield raw, out
 
 
+def exact(text, voice):
+    """Use one locally supplied reading for the entire line or refuse it."""
+    key = ud.normalize("NFC", text.strip()).lower()
+    line = local_words(voice, "exact").get(key)
+    if (not line or not voice or len(key) > 180 or not re.fullmatch(r"[^\W\d_]+(?:[ '’\-][^\W\d_]+)*[.!?]?", key)
+            or re.search(r"([a-z])\1\1", line, re.I)):
+        raise ValueError("No matching exact reading for this voice and complete line.")
+    return line + (key[-1] if key[-1] in ".!?" else "")
+
+
 def render(text, mode, voice=""):
     mode = language(mode)
+    if mode == "exact":
+        return exact(text, voice)
     if not mode:
         return text
     return "".join(b for _, b in tokens(text, mode, local_words(voice, mode)))

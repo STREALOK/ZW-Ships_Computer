@@ -188,6 +188,35 @@ class Routes(unittest.TestCase):
         self.assertEqual(self.c.box.say.call_args.kwargs["opts"]["language"],"la")
         self.assertEqual(self.c.box.say.call_args.args[:2],("k:test","Ave"))
 
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"LOCALAPPDATA":tmp}):
+            p = Path(tmp)/"ZW-ShipsComputer"/"pronunciation.json"
+            p.parent.mkdir()
+            p.write_text(json.dumps({"c:test":{"exact":{"Caelum":"cheh loom","Ave lux":"ah-veh looks"}}}),encoding="utf-8")
+            def exact(route, line="Caelum", voice="c:test", **extras):
+                data = dict(language="exact", text=line, voice=voice, **extras)
+                req = urllib.request.Request("http://127.0.0.1:"+port+"/"+route,data=json.dumps(data).encode(),
+                                             headers={"Content-Type":"application/json"})
+                with urllib.request.urlopen(req,timeout=3) as response:
+                    return json.load(response)
+            for route in ("say","announce"):
+                calls = self.c.box.say.call_count
+                for bad in ({"line":"Ave"},{"voice":"c:absent"},{"priority":"high"},{"frame":{"play":"Hi"}},
+                            {"line":"unknown","_exact_reading":"bad"},{"line":"[sigh] Caelum"}):
+                    with self.assertRaises(urllib.error.HTTPError) as err:
+                        exact(route,**bad)
+                    self.assertEqual(err.exception.code,400)
+                self.assertEqual(self.c.box.say.call_count,calls)
+                exact(route, mood="auto", intensity=3)
+                opts = self.c.box.say.call_args.kwargs["opts"]
+                self.assertEqual(s.message_plan("Caelum",True,"c:test",opts),[("Caelum","cheh loom","exact")])
+            self.assertEqual(pron.render("AVE LUX","exact","c:test"),"ah-veh looks")
+            with self.assertRaises(ValueError):
+                pron.render("Caelum","exact","k:test")
+            eng = mock.Mock(voices={"k:test":("kokoro","test")})
+            with mock.patch.object(s,"say_as",return_value="wrong"):
+                s.cached_synth(eng,"k:test","cheh loom",exact=True)
+                eng.synth.assert_called_once_with("k:test","cheh loom",False,None)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -8,16 +8,28 @@ permissions:
   contents: read
 jobs:
   speech:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUTF8: '1'
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11'
       - name: Check source and show release fingerprints
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          python3 - <<'PY'
+          python - <<'PY'
           from pathlib import Path
           from hashlib import sha256
           for file in ('README.md','app/pronunciation.py','app/say.py','app/ships_computer.py','docs/pronunciation.md','tests/test_pronunciation.py','.github/workflows/pronunciation.yml'):
@@ -27,8 +39,6 @@ jobs:
           PY
       - name: Test queue, transport and existing self-test with simulated audio
         run: |
-          python3 -m venv "$RUNNER_TEMP/speech"
-          PY="$RUNNER_TEMP/speech/bin/python"
-          "$PY" -m pip install --quiet --only-binary=:all: numpy==2.2.6
-          "$PY" -B -m unittest discover -s tests -p 'test_pronunciation.py' -v
-          "$PY" -B app/ships_computer.py --selftest
+          python -m pip install --quiet --only-binary=:all: numpy==2.2.6 soundfile==0.13.1
+          python -B -m unittest discover -s tests -p 'test_pronunciation.py' -v
+          python -B app/ships_computer.py --selftest

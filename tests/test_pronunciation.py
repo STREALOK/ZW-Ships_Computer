@@ -74,3 +74,120 @@ class Readings(unittest.TestCase):
             self.assertEqual(" ".join(a for a,b in pairs), line)
             self.assertEqual(" ".join(b for a,b in pairs), pron.render(line,mode))
             self.assertTrue(all(0 < len(b) <= 240 and b.count("[")==b.count("]") for a,b in pairs))
+
+
+class Routes(unittest.TestCase):
+    def setUp(self):
+        import ships_computer as ship
+        self.ship = ship
+        self.c = c = ship.Computer.__new__(ship.Computer)
+        c.eng = ship.Engines.__new__(ship.Engines)
+        c.eng.voices = {"k:test": ("kokoro","test"), "c:test": ("cbox","test")}
+        c.voice, c.recent, c.cfg = "k:test", {}, {"cooldown_s":120}
+        c.quiet_now = lambda: False
+        c.box = mock.Mock()
+        c.box.say.return_value = 1
+        local = mock.patch.dict(os.environ, {"LOCALAPPDATA":""})
+        local.start()
+        self.addCleanup(local.stop)
+
+    def test_default_and_page(self):
+        page = self.ship.page_line
+        self.assertNotIn("language", page({"text":"Test"},self.c)[-1])
+        v,t,whisper,casual,opts = page({"text":"Γεια","language":"el-GR","voice":"c:test","whisper":"on"}, self.c)
+        self.assertEqual((v,t,whisper,opts["language"]),("c:test","Γεια",True,"el"))
+        self.assertEqual(self.ship.message_plan(t,casual,v,opts), [("Γεια","yah","el")])
+
+    def test_original_activity_and_resume(self):
+        s = self.ship
+        original = "Με ακούς; Γεια σου."
+        pieces = s.message_plan(original, False, "c:test", {"language":"el"})
+        self.assertEqual(pieces,[("Με ακούς;","meh ah-koos?","el"),("Γεια σου.","yah soo.","el")])
+        record = {"voice":"c:test","whisper":True,"pieces":[
+            {"state":"done","text":"Task."}, {"role":"sound:mini","text":"chime"},
+            {"state":"stopped","text":original,"language":"el"}, {"text":"Play."}]}
+        with mock.patch.dict(s.ACTIVITY, {-108:record}):
+            rest = s.rest_of(-108)
+            self.assertEqual(rest["text"],original+" Play.")
+            plan = s.message_plan(rest["text"],False,rest["voice"],rest)
+            self.assertEqual(plan, pieces+[("Play.","Play.","")])
+
+    def test_cooldown(self):
+        for mode in ("", "la", "la-classical"):
+            self.assertEqual(self.c.announce("Ave.",style={"language":mode})["queued"],1)
+            self.assertEqual(self.c.announce("Ave.",style={"language":mode})["queued"],0)
+        self.assertEqual(self.c.box.say.call_count,3)
+        self.assertEqual(self.c.box.say.call_args.kwargs["opts"]["language"],"la-classical")
+        self.c.cfg["quiet_mode"] = "silent"
+        self.c.quiet_now = lambda: True
+        self.assertEqual(self.c.announce("Salve",style={"language":"la"})["why"],"quiet hours")
+
+    def test_offline_preview(self):
+        result = subprocess.run([sys.executable, str(APP/"say.py"),"Γεια σου.","--lang","el","--preview"],
+                                capture_output=True, encoding="utf-8",check=True,
+                                env=dict(os.environ,PYTHONIOENCODING="utf-8"))
+        self.assertEqual(json.loads(result.stdout),{"text":"Γεια σου.","reading":"yah soo."})
+
+    def test_one_real_queue_cycle(self):
+        import queue, threading
+        import numpy as np
+        s = self.ship
+        box = s.Box.__new__(s.Box)
+        box.cap, box.busy, box._pending, box._line_held = 300,False,False,False
+        box.eng = mock.Mock(voices=self.c.eng.voices, mode="cpu")
+        box.eng.device_for.return_value = ""
+        box.eng.synth.return_value = (np.zeros(32, dtype=np.float32),24000)
+        box.player = mock.Mock(skip=threading.Event(), line_gate=threading.Lock())
+        box.q = queue.Queue()
+        opts = {"language":"la","frame":{"chat":"Desk","play":"Hello."}}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(s,"SAY_AS_FILE",str(Path(tmp)/"absent")):
+            box.log_path = str(Path(tmp)/"trace")
+            box.say("k:test","Ave.",whisper=True,opts=opts)
+            first = box.q.get()
+            box.q.task_done()
+            box.q = mock.Mock()
+            box.q.get.side_effect = [first,StopIteration]
+            with self.assertRaises(StopIteration):
+                box._worker_loop()
+        calls = [a.args[1] for a in box.eng.synth.call_args_list]
+        self.assertEqual(calls,["From Desk.","ah-veh.","Play.","Hello."])
+        self.assertTrue(box.eng.synth.call_args_list[1].args[2])
+        rec = s.ACTIVITY[opts["id"]]
+        self.assertEqual(rec["text"],"Ave.")
+        self.assertEqual([p["text"] for p in rec["pieces"] if p.get("language")],["Ave."])
+
+    def test_http_and_cli(self):
+        from http.server import ThreadingHTTPServer
+        import threading, urllib.request, urllib.error
+        import say
+        class Server(ThreadingHTTPServer):
+            def serve_forever(self):
+                pass
+        s = self.ship
+        started = []
+        def make(addr, handler):
+            started.append(Server(addr, handler))
+            return started[0]
+        with mock.patch.object(s,"StrictServer",side_effect=make):
+            s.serve(self.c,0)
+        http = started[0]
+        self.addCleanup(http.server_close)
+        worker = threading.Thread(target=ThreadingHTTPServer.serve_forever,args=(http,),daemon=True)
+        worker.start()
+        self.addCleanup(http.shutdown)
+        port = str(http.server_port)
+        for route in ("announce","say"):
+            req = urllib.request.Request("http://127.0.0.1:"+port+"/"+route,data=b'{"text":"Ave","language":[]}',
+                                         headers={"Content-Type":"application/json"})
+            with self.assertRaises(urllib.error.HTTPError) as bad:
+                urllib.request.urlopen(req,timeout=3)
+            self.assertEqual(bad.exception.code,400)
+        self.c.box.say.assert_not_called()
+        with mock.patch.object(sys,"argv",["say.py","Ave","--language","la","--port",port]):
+            self.assertEqual(say.main(),0)
+        self.assertEqual(self.c.box.say.call_args.kwargs["opts"]["language"],"la")
+        self.assertEqual(self.c.box.say.call_args.args[:2],("k:test","Ave"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -42,6 +42,7 @@ import argparse, collections, ctypes, datetime, glob, hashlib, http.server, iter
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import pronunciation as speech
 import nicole_core as core   # its brain helpers, the text side: app\\nicole_core.py
 os.environ.update(HF_HUB_DISABLE_TELEMETRY="1", HF_HUB_OFFLINE="1", DO_NOT_TRACK="1")
 MODELS = os.path.join(ROOT, "models")
@@ -454,6 +455,9 @@ def style_opts(body):
             o["temperature"] = round(min(1.2, (o["temperature"] or 0.8) + 0.15), 2)
     except (TypeError, ValueError):
         pass
+    lang = speech.language(body.get("language"))
+    if lang:
+        o["language"] = lang
     al = body.get("alarm")
     o["alarm"] = al if al in ALARMS else ("default" if al else "")
     return o
@@ -1294,8 +1298,13 @@ def rest_of(line_id):
         i = next((k for k, p in enumerate(ps) if p.get("state") != "done"), None)
         if i is None:
             return None
-        return {"voice": rec.get("voice"), "whisper": bool(rec.get("whisper")), "text": " ".join(str(p.get("text", "")) for p in ps[i:] if not str(p.get("role", "")).startswith("sound:")).strip(),   # never a marker sound's label
-                "from_piece": i + 1}
+        remaining = [(str(p.get("text", "")), p.get("language", "")) for p in ps[i:]
+                     if not str(p.get("role", "")).startswith("sound:")]
+        result = {"voice": rec.get("voice"), "whisper": bool(rec.get("whisper")),
+                  "text": " ".join(t for t, _ in remaining).strip(), "from_piece": i + 1}
+        if any(lang for _, lang in remaining):
+            result["sections"] = remaining
+        return result
 
 
 def paused_now(computer=None, box=None):
@@ -2169,6 +2178,31 @@ def guest_pick(voice, voices, chat=""):
     return voice
 
 
+def message_plan(text, casual, voice, opts):
+    """Display, reading and mode stay paired. Never transform frames, guests or play."""
+    plan, tables = [], {}
+    sections = opts.get("sections") or [(text, opts.get("language", ""))]
+    for original, mode in sections:
+        if not mode:
+            plan.extend((q, q, "") for p in (casual_chunks(original) if casual else sentences(original))
+                        for q in split_long(p))
+            continue
+        if mode not in tables:
+            tables[mode] = speech.local_words(voice, mode)
+        # Keep Greek question marks in Activity. Give them a real sentence boundary.
+        chunks = (re.split(r"(?<=[.!?;;])\s+", original) if mode == "el" else sentences(original))
+        for part in chunks:
+            for src, said in speech.pieces(part, mode, tables[mode], MAX_PIECE):
+                if (casual and plan and plan[-1][2] == mode
+                        and len(plan[-1][0]) + 1 + len(src) <= 220
+                        and len(plan[-1][1]) + 1 + len(said) <= 220
+                        and len(TAG_RE.findall(plan[-1][0] + " " + src)) <= 2):
+                    old, sound, _ = plan.pop()
+                    src, said = old + " " + src, sound + " " + said
+                plan.append((src, said, mode))
+    return plan
+
+
 class Box:
     """one line at a time; each sentence is made while the one before it plays"""
     def __init__(self, eng, cap, log_path):
@@ -2232,11 +2266,14 @@ class Box:
             self._line_held = gate_take(self.player.line_gate, "line")   # one line at a time on the speakers, start to end
             act(opts.get("id"), state="speaking", started=now_iso(), waited_ms=round(waited * 1000))
             self.player.skip.clear()
-            parts, chunks = [q for p in (casual_chunks(text) if casual else sentences(text)) for q in split_long(p)], queue.Queue(maxsize=2)
-            roles = ["acted"] * len(parts)
+            plan = message_plan(text, casual, voice, opts)
+            parts = [src for src, _, _ in plan]
+            roles, chunks = ["acted"] * len(parts), queue.Queue(maxsize=2)
+            offset = 0
             fr = opts.get("frame") if isinstance(opts.get("frame"), dict) else None
             if fr:   # the who-said-it frame: who, task, request (or a test's intent), the mini-chime, the message, then any play
                 head = frame_parts(fr, FRAME_MODE["mode"])
+                offset = len(head)
                 play = sentences(str(fr["play"])) if fr.get("play") else []
                 parts = [t for t, _ in head] + parts + (["Play."] + play if play else [])
                 roles = [r for _, r in head] + roles + (["sound:play"] + ["acted"] * len(play) if play else [])
@@ -2247,7 +2284,13 @@ class Box:
                     roles = roles[:-n] + ["guest:" + gv] * n
                     parts = parts + [f"That was {name}.", f"That was {name}."]
                     roles = roles + ["guest:" + gv, "acted"]
-            act(opts.get("id"), text=text, pieces=[{"text": p, "state": "waiting", "role": r} for p, r in zip(parts, roles)])   # word for word, for the page
+            readings = list(parts)
+            items = [{"text": p, "state": "waiting", "role": r} for p, r in zip(parts, roles)]
+            for at, (_, reading, mode) in enumerate(plan, offset):
+                if mode:
+                    items[at]["language"] = mode
+                    readings[at] = reading
+            act(opts.get("id"), text=text, pieces=items)   # original words, including on resume
             played = []
             rec = {"ts": datetime.datetime.now().astimezone().isoformat(timespec="seconds"), "voice": voice,
                    "chars": len(text), "sentences": len(parts), "whisper": whisper, "synth_ms": [], "id": opts.get("id")}
@@ -2258,7 +2301,7 @@ class Box:
                 act(opts.get("id"), device=line_dev)
             gen, gave_up = {"n": 0}, [None]
 
-            def produce(start, q, my, gen=gen, parts=parts, rec=rec, voice=voice, whisper=whisper, opts=opts, roles=roles):   # this line's own state, bound now
+            def produce(start, q, my, gen=gen, parts=readings, rec=rec, voice=voice, whisper=whisper, opts=opts, roles=roles):   # this line's own state, bound now
                 try:
                     for pi in range(start, len(parts)):
                         s = parts[pi]
@@ -2445,6 +2488,9 @@ class Computer:
         if not text:
             return {"queued": 0, "why": "empty"}
         now, key = time.time(), plain or text.lower()
+        lang = speech.language(style.get("language"))
+        if lang:
+            key = (lang, key)
         if priority != "high" and now - self.recent.get(key, 0) < float(self.cfg.get("cooldown_s") or 0):
             return {"queued": 0, "why": "said that a moment ago"}
         self.recent[key] = now
@@ -2689,7 +2735,10 @@ table{width:100%;border-collapse:collapse;font-size:12px}td{padding:3px 4px;bord
 <textarea id="t" placeholder="Type a line, Enter to speak (Shift+Enter for a new line)"></textarea>
 <div class="row" id="tagrow" style="flex-wrap:wrap;gap:4px;align-items:center"><span class="small">Add:</span></div>
 <div class="small">A tag goes in where your cursor is, replacing anything highlighted. Tags that touch blend into one take; a space between gives each its own beat.</div>
-<div class="row"><select id="v"></select><button id="go">Speak</button><button id="sk">Skip</button><button id="pz" title="pause it on your speakers: Resume carries on from the same point">Pause</button></div>
+<div class="row"><select id="v"></select>
+<label title="Direct lines only. Approximate sounds for English voices. Type text in the selected language.">Pronunciation
+<select id="speechLang" autocomplete="off"><option value="">As written</option><option value="la">Latin · Church</option><option value="la-classical">Latin · Classical</option><option value="el">Modern Greek</option></select></label>
+<button id="go">Speak</button><button id="sk">Skip</button><button id="pz" title="pause it on your speakers: Resume carries on from the same point">Pause</button></div>
 <div class="row"><label class="f">Whisper<select id="wh"><option value="off">off</option><option value="on">on</option><option value="quiet">in quiet hours</option></select></label>
 <label class="f">Mood<select id="mo"><option value="">none</option></select></label>
 <label class="f">Strength<select id="in"><option value="1">1, a touch</option><option value="2">2, every sentence</option><option value="3">3, all out</option></select></label></div>
@@ -2821,7 +2870,9 @@ function tipAll(){for(const[q,v]of Object.entries(TIPQ))for(const e of document.
  for(const e of document.querySelectorAll('button,select,input,textarea'))if(!e.title){const l=e.closest('label');const x=(l?l.textContent:e.textContent||e.placeholder||'').trim().split(' ').filter(Boolean).join(' ');if(x)e.title=x}}
 tipAll();new MutationObserver(()=>tipAll()).observe(document.body,{childList:true,subtree:true});
 async function say(){const text=$('t').value.trim(); if(!text){st.textContent='Type a line first';return}
- const r=await fetch('/say',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.assign({voice:$('v').value,text},style()))});
+ const line=Object.assign({voice:$('v').value,text},style());
+ if($('speechLang').value)line.language=$('speechLang').value;
+ const r=await fetch('/say',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(line)});
  const j=await r.json(); st.textContent=r.ok?('queued'+(j.id?' as line '+j.id:'')+', '+j.queued+' waiting'):('refused: '+(j.error||r.status)); if(r.ok)$('t').value=''; acts()}
 let KEEP='off',PAUSED=false,LIVEHELD=false,PLID=null;const PL=new Audio(),POS={};   // one player for every replay: one voice at a time
 $('go').onclick=say; $('sk').onclick=()=>{plStop();LIVEHELD=false;post('/skip',{}).then(()=>{st.textContent='skipped: the line\u2019s \u293c rest button says the rest';acts()})};
@@ -3121,6 +3172,15 @@ def serve(computer, port):
             except ValueError:
                 self.reply(400, {"error": "bad json"})
                 return
+            if self.path in ("/say", "/announce"):
+                if not isinstance(body, dict):
+                    self.reply(400, {"error": "expected an object"})
+                    return
+                try:
+                    speech.language(body.get("language"))
+                except ValueError:
+                    self.reply(400, {"error": speech.ERROR})
+                    return
             if self.path == "/announce":
                 self.reply(200, computer.announce(str(body.get("text", "")), str(body.get("priority", "normal")), str(body.get("voice") or "") or None,
                                                   body.get("pace") == "casual", body))
@@ -3197,6 +3257,8 @@ def serve(computer, port):
                     self.reply(404, {"error": "nothing left to say for that line"})
                     return
                 o = {"source": "rest", "cap": 1200}
+                if r.get("sections"):
+                    o.update(sections=r["sections"], cap=50000)
                 computer.box.say(r["voice"], r["text"], whisper=r["whisper"], opts=o)
                 self.reply(200, {"queued": True, "id": o.get("id"), "from_piece": r["from_piece"]})
             elif self.path in ("/lab", "/lab/try"):   # the Sound lab (the voice-play opt-in)

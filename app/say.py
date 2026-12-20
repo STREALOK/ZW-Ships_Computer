@@ -8,6 +8,10 @@
 Exit 3 when the ship's computer is not running. Made by Rook and Claudia, 2026.
 """
 import argparse, json, sys, urllib.error, urllib.request
+if __package__:
+    from . import pronunciation as speech
+else:
+    import pronunciation as speech
 
 
 def main():
@@ -16,6 +20,8 @@ def main():
     ap.add_argument("--high", action="store_true")
     ap.add_argument("--casual", action="store_true")
     ap.add_argument("--voice", default="")
+    ap.add_argument("--language", "--lang", choices=speech.MODES, help="pronounce this line only: Church Latin, Classical Latin, Modern Greek")
+    ap.add_argument("--preview", action="store_true", help="show the English reading without sending a line (use --voice for local words)")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--chat", default="", help="the chat, script or program this comes from, said in the frame")
     ap.add_argument("--app", default="", help="the app it runs in, said in the frame")
@@ -26,6 +32,11 @@ def main():
     ap.add_argument("--guest", default="", help="a guest voice for the play line (the guest-voices opt-in); it names itself after")
     a = ap.parse_args()
     body = {"text": a.text, "priority": "high" if a.high else "normal", "pace": "casual" if a.casual else "steady"}
+    if a.preview:
+        print(json.dumps({"text": a.text, "reading": speech.render(a.text, a.language, a.voice)}, ensure_ascii=False))
+        return 0
+    if a.language:
+        body["language"] = a.language
     if a.voice:
         body["voice"] = a.voice
     fr = {k: v for k, v in (("chat", a.chat), ("app", a.app), ("model", a.model), ("task", a.task), ("request", a.asked),
@@ -38,6 +49,9 @@ def main():
         with urllib.request.urlopen(req, timeout=5) as r:
             print(r.read().decode("utf-8"))
         return 0
+    except urllib.error.HTTPError as exc:
+        print("announcement rejected", exc.code, exc.read(256).decode("utf-8", "replace"))
+        return 2
     except (urllib.error.URLError, ConnectionError, TimeoutError) as e:
         print("the ship's computer is not running on port", a.port, "-", repr(e)[:120])
         return 3

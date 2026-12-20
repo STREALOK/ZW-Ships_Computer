@@ -25,5 +25,10 @@ jobs:
               if p.exists():
                   print('STAMP',sha256(p.read_bytes().replace(b'\r\n', b'\n')).hexdigest(), file)
           PY
-      - name: Pure Python checks
-        run: python3 -B -m unittest discover -s tests -p 'test_pronunciation.py' -v
+      - name: Test queue, transport and existing self-test with simulated audio
+        run: |
+          python3 -m venv "$RUNNER_TEMP/speech"
+          PY="$RUNNER_TEMP/speech/bin/python"
+          "$PY" -m pip install --quiet --only-binary=:all: numpy==2.2.6
+          "$PY" -B -m unittest discover -s tests -p 'test_pronunciation.py' -v
+          "$PY" -B app/ships_computer.py --selftest

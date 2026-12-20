@@ -128,6 +128,14 @@ class Routes(unittest.TestCase):
                                 env=dict(os.environ,PYTHONIOENCODING="utf-8"))
         self.assertEqual(json.loads(result.stdout),{"text":"Γεια σου.","reading":"yah soo."})
 
+    def test_older_server_cannot_ignore_mode(self):
+        import io, say
+        with mock.patch.object(sys,"argv",["say.py","Test","--lang","exact","--voice","k:test"]), \
+                mock.patch.object(say.urllib.request,"urlopen",return_value=io.BytesIO(b'{"voices":["k:test"]}')) as send:
+            self.assertEqual(say.main(),2)
+            self.assertEqual(send.call_count,1)
+            self.assertTrue(send.call_args.args[0].endswith("/voices"))
+
     def test_one_real_queue_cycle(self):
         import queue, threading
         import numpy as np

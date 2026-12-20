@@ -3099,7 +3099,7 @@ def serve(computer, port):
                 self.end_headers()
                 self.wfile.write(data)
             elif self.path == "/voices":
-                self.reply(200, {"voices": sorted(computer.eng.voices), "voice": computer.voice, "default": computer.voice})
+                self.reply(200, {"voices": sorted(computer.eng.voices), "voice": computer.voice, "default": computer.voice, "pronunciations": speech.MODES})
             elif self.path == "/diag":
                 d = {k: (list(v) if isinstance(v, collections.deque) else v) for k, v in STATS.items()}
                 d.update(diag_extra(computer))

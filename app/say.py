@@ -50,9 +50,18 @@ def main():
     req = urllib.request.Request(f"http://127.0.0.1:{a.port}/announce", data=json.dumps(body).encode("utf-8"),
                                  method="POST", headers={"Content-Type": "application/json"})
     try:
+        if a.language:
+            with urllib.request.urlopen(f"http://127.0.0.1:{a.port}/voices", timeout=5) as check:
+                info = json.load(check)
+            if not isinstance(info, dict) or a.language not in (info.get("pronunciations") or []):
+                print("start the matching server first; it did not advertise this pronunciation mode")
+                return 2
         with urllib.request.urlopen(req, timeout=5) as r:
             print(r.read().decode("utf-8"))
         return 0
+    except ValueError:
+        print("the server returned an invalid capability response")
+        return 2
     except urllib.error.HTTPError as exc:
         print("announcement rejected", exc.code, exc.read(256).decode("utf-8", "replace"))
         return 2

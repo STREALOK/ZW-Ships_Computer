@@ -86,6 +86,7 @@ Options, typed after `INSTALL.bat` in a command window:
 |---|---|
 | Its page: how it's doing, what it's saying, a line for it to say in your style, chat, settings and buttons | open http://127.0.0.1:8765/ (see **Its page** below) |
 | Start or stop it without Observatory | `START.bat`, `STOP.bat` |
+| Rehearse Latin, Modern Greek or an approved local line | Choose **Pronunciation** under **Say it word for word**. [Preview a reading and tune a voice](docs/pronunciation.md) |
 | Make it say something from a script | `runtime\venv\Scripts\python.exe app\say.py "Docking complete."` (add `--high` to speak even in quiet hours, `--casual` for chatty pacing) |
 | Ask it to say something in its own words, from a script or another program | `POST http://127.0.0.1:8765/request` with `{"request": "...", "from": "a chat"}`: the same quiet-hour rules as a notice |
 | Expression tags (GPU voice) | write them in the text: `[laugh]`, `[chuckle]`, `[sigh]`, `[whispering]`, `[gasp]`, `[groan]`, `[clear throat]` and more |

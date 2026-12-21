@@ -149,6 +149,8 @@ class Routes(unittest.TestCase):
         box.q = queue.Queue()
         opts = {"language":"la","frame":{"chat":"Desk","play":"Hello."}}
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(s,"SAY_AS_FILE",str(Path(tmp)/"absent")):
+            self.enterContext(mock.patch.object(s, "CLIPS_DIR", tmp))
+            self.enterContext(mock.patch.object(s, "COMPUTER_CFG", str(Path(tmp) / "absent.json")))
             box.log_path = str(Path(tmp)/"trace")
             box.say("k:test","Ave.",whisper=True,opts=opts)
             first = box.q.get()
@@ -195,6 +197,24 @@ class Routes(unittest.TestCase):
             self.assertEqual(say.main(),0)
         self.assertEqual(self.c.box.say.call_args.kwargs["opts"]["language"],"la")
         self.assertEqual(self.c.box.say.call_args.args[:2],("k:test","Ave"))
+
+        # Exercise the real Box.say cleaner. A mock would miss a second, shorter limit on resume.
+        import queue
+        tail = ["Waiting sentence number %d." % n for n in range(125)]
+        record = {"voice": "k:test", "whisper": True, "pieces": [
+            {"text": "Already heard.", "state": "done"},
+            {"text": "Interrupted.", "state": "stopped"},
+            *({"text": line, "state": "waiting"} for line in tail)]}
+        box = s.Box.__new__(s.Box)
+        box.cap, box.q = 300, queue.Queue()
+        with mock.patch.dict(s.ACTIVITY, {-99: record}), mock.patch.object(self.c, "box", box):
+            request = urllib.request.Request("http://127.0.0.1:"+port+"/say_rest", data=b'{"id":-99}',
+                                             headers={"Content-Type":"application/json"})
+            with urllib.request.urlopen(request, timeout=3) as response:
+                self.assertEqual(json.load(response)["from_piece"], 2)
+            v, resumed, _, whispered, _, opts, _ = box.q.get_nowait()
+            self.assertEqual((v, whispered, opts["source"]), ("k:test", True, "rest"))
+            self.assertEqual(resumed, " ".join(["Interrupted."] + tail))
 
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"LOCALAPPDATA":tmp}):
             p = Path(tmp)/"ZW-ShipsComputer"/"pronunciation.json"

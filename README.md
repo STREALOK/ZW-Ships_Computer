@@ -243,16 +243,21 @@ When it has nothing about a topic, it says it does not know.
 ## Privacy
 
 It listens on `127.0.0.1` only, and refuses requests from web pages on other sites.
-Its logs keep timings, voice names and lengths, never the words.
-Its page's Activity, replays and chat live in its memory only, and are gone when it restarts, unless you switch on **Keep on disk** (Settings):
+The timing log records voice names, lengths, timings and any errors.
+**Keep on disk** controls text history and page settings.
 
-- **off** (the default): nothing it said is written to a file;
-- **history**: its lines and its chat go to `logs\history`, one file a day for each;
-- **all**: that, and the page's own choices, to `config\page.json`.
+- **off** (the default) skips the history files. Audio and short text previews are still saved.
+- **history** saves its lines and chat under `logs\history`, one file a day for each.
+- **all** also saves the page's choices in `config\page.json`.
 
-Its acted lines are kept as sound under `cache\` (up to 500 MB), so a line it has said before plays at once; **Clear the line cache** empties it.
-The replays on its page are memory only.
-The other exception is the plugin's notice log of Observatory's own notices, which you can switch off in its settings.
+**Saved clips** in Settings opens `clips-generated\`. The computer saves completed speech there as dated WAV files.
+`index.jsonl` includes the path, voice, source and a preview of up to 70 characters of the original line, even for a partial replay.
+The default 2 GB limit moves older WAVs into `clips-generated\history\`, so the folder can grow beyond that size.
+The page's replay list clears on restart. The saved files remain.
+
+Acted lines also use a separate sound cache under `cache\` (up to 500 MB).
+**Clear the line cache** empties that cache and leaves the saved clips and index in place.
+The Observatory plugin has its own notice log, which you can switch off in its settings.
 Nothing leaves your PC except:
 
 - the downloads at install time;

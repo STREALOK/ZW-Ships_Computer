@@ -1,8 +1,8 @@
 name: Spoken language checks
 on:
   push:
-    branches: ['serenity/spoken-languages-20261220']
-    paths: ['app/**', 'tests/test_pronunciation.py', 'docs/pronunciation.md', 'install/shipped-files.txt', '.github/workflows/pronunciation.yml']
+    branches: ['serenity/spoken-languages-20261220', 'serenity/voice-recovery-20261221']
+    paths: ['app/**', 'tests/**', 'docs/pronunciation.md', 'install/shipped-files.txt', '.github/workflows/pronunciation.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -32,13 +32,16 @@ jobs:
           python - <<'PY'
           from pathlib import Path
           from hashlib import sha256
-          for file in ('README.md','app/pronunciation.py','app/say.py','app/ships_computer.py','docs/pronunciation.md','tests/test_pronunciation.py','.github/workflows/pronunciation.yml'):
-              p = Path(file)
-              if p.exists():
-                  print('STAMP',sha256(p.read_bytes().replace(b'\r\n', b'\n')).hexdigest(), file)
+          shipped = Path('install/shipped-files.txt').read_text(encoding='utf-8').splitlines()
+          for file in ('README.md','app/pronunciation.py','app/say.py','app/ships_computer.py','docs/pronunciation.md',
+                       'tests/test_pronunciation.py','tests/test_voice_recovery.py','.github/workflows/pronunciation.yml'):
+              digest = sha256(Path(file).read_bytes().replace(b'\r\n', b'\n')).hexdigest()
+              if f'{digest}  {file}' not in shipped:
+                  raise SystemExit(f'Update install/shipped-files.txt for {file}')
+              print('STAMP',digest,file)
           PY
       - name: Test queue, transport and existing self-test with simulated audio
         run: |
           python -m pip install --quiet --only-binary=:all: numpy==2.2.6 soundfile==0.13.1
-          python -B -m unittest discover -s tests -p 'test_pronunciation.py' -v
+          python -B -m unittest discover -s tests -p 'test_*.py' -v
           python -B app/ships_computer.py --selftest

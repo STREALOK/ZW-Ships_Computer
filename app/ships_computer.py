@@ -254,6 +254,7 @@ def sentences(text):
     return [s for s in re.split(r"(?<=[.!?])\s+", text) if s.strip()]
 
 
+PAGE_LINE_CAP = 50000   # reading and resuming the same page use the same limit
 MAX_PIECE = 240   # the longest go the voice makes (16 Dec 2026, the long-read plan): a longer one loops or cuts off
 
 
@@ -1498,7 +1499,7 @@ def page_line(body, computer):
     if opts.get("language") == "exact":
         opts["exact_reading"] = body.get("_exact_reading") or speech.exact(text, v)
     opts["source"] = "page"
-    opts.setdefault("cap", 50000)   # the user's own typed text is read whole (long reads were cut at the 300-character default)
+    opts.setdefault("cap", PAGE_LINE_CAP)   # the user's own typed text is read whole (long reads were cut at the 300-character default)
     return v, text, whisper, casual, opts
 
 
@@ -2210,7 +2211,8 @@ def message_plan(text, casual, voice, opts):
 
 class Box:
     """one line at a time; each sentence is made while the one before it plays"""
-    def __init__(self, eng, cap, log_path):
+    def __init__(self, eng, cap, log_path, cfg=None):
+        self.cfg = cfg   # shared with the computer so queued lines see opt-outs
         self.eng, self.cap, self.log_path = eng, cap, log_path
         self.player, self.chime, self.q, self.busy = Player(gate="speakers"), make_chime(), queue.Queue(), False
         self.cpu_bell, self.cpu_glitch = make_cpu_bell(), make_cpu_glitch()   # the sound before a line in the ship’s processor voice
@@ -2282,7 +2284,10 @@ class Box:
                 play = sentences(str(fr["play"])) if fr.get("play") else []
                 parts = [t for t, _ in head] + parts + (["Play."] + play if play else [])
                 roles = [r for _, r in head] + roles + (["sound:play"] + ["acted"] * len(play) if play else [])
-                gv = guest_pick(fr.get("guest"), self.eng.voices, fr.get("chat")) if play else None
+                # Even an unnamed play can pick a guest. Require the opt-in both when queued and now.
+                gv = None
+                if play and opts.get("guest_voices") and core.optins(self.cfg)["guest_voices"]:
+                    gv = guest_pick(fr.get("guest"), self.eng.voices, fr.get("chat"))
                 if gv:   # a guest voice in play: its lines, then its name said by the guest and by it
                     name = gv.split(":", 1)[-1].replace("_", " ")
                     n = len(play)
@@ -2307,6 +2312,17 @@ class Box:
             gen, gave_up = {"n": 0}, [None]
 
             def produce(start, q, my, gen=gen, parts=readings, rec=rec, voice=voice, whisper=whisper, opts=opts, roles=roles):   # this line's own state, bound now
+                def send(item):
+                    # The consumer can leave a full queue on device failure or a watchdog switch.
+                    # Check this line's generation even for the end marker. Skip resets on the next line.
+                    while gen["n"] == my:
+                        try:
+                            q.put(item, timeout=0.1)
+                            return True
+                        except queue.Full:
+                            continue
+                    return False
+
                 try:
                     for pi in range(start, len(parts)):
                         s = parts[pi]
@@ -2334,13 +2350,13 @@ class Box:
                             return
                         rec["synth_ms"].append(round((time.perf_counter() - t0) * 1000))
                         piece(opts.get("id"), pi, state="made", synth_ms=rec["synth_ms"][-1])
-                        q.put((a, sr, pi))
+                        if not send((a, sr, pi)):
+                            return
                 except Exception as e:
                     if gen["n"] == my:
                         rec["error"] = repr(e)[:160]
                 finally:
-                    if gen["n"] == my:
-                        q.put(None)
+                    send(None)
             threading.Thread(target=produce, args=(0, chunks, 0), daemon=True).start()
             first, next_pi = True, 0
             try:
@@ -2365,6 +2381,8 @@ class Box:
                         continue
                     if c is None:
                         break
+                    if self.player.skip.is_set():
+                        continue   # drain look-ahead without playing or archiving it
                     if first:
                         if opts.get("alarm"):
                             self.player.play(*make_alarm(opts["alarm"] if opts["alarm"] in ALARMS else ALARM_DEFAULT["kind"]))
@@ -2376,20 +2394,27 @@ class Box:
                             self.player.play(*self.chime)
                         rec["first_audio_ms"] = round((time.perf_counter() - t_in) * 1000)
                         first = False
+                        if self.player.skip.is_set():
+                            continue   # stopped during the opening sound
                     next_pi = c[2] + 1
                     piece(opts.get("id"), c[2], state="playing")
                     self.player.play(c[0], c[1], gain=(GUEST_CFG["volume"] / 100.0) if c[2] < len(roles) and roles[c[2]].startswith("guest:") else 1.0)   # a guest at its volume
+                    if self.player.skip.is_set():
+                        piece(opts.get("id"), c[2], state="stopped")
+                        continue   # a partial sentence is still due on resume
                     played.append(c[:2])
+                    piece(opts.get("id"), c[2], state="done")
                     if c[2] < len(roles) and roles[c[2]] == "plain":   # good space between each spoken marker and the next piece
                         gap = np.zeros(int(c[1] * 0.8), np.float32)
                         self.player.play(gap, c[1]); played.append((gap, c[1]))
-                    piece(opts.get("id"), c[2], state="stopped" if self.player.skip.is_set() else "done")   # a skipped piece is not «done»: «rest» starts there
-                    if opts.get("pause_ms"):
+                    if opts.get("pause_ms") and not self.player.skip.is_set():
                         import numpy as np
                         self.player.play(np.zeros(int(c[1] * opts["pause_ms"] / 1000), np.float32), c[1])   # the extra pause after each sentence
             except Exception as e:   # a failed playback (a device gone, say) is recorded; the next line still gets its turn
                 rec["error"] = rec.get("error") or "play: " + repr(e)[:160]
                 self.player.skip.set()
+            finally:
+                gen["n"] += 1   # retire this producer before another line clears Skip
             rec["skipped"] = self.player.skip.is_set() and "error" not in rec
             rec["done_ms"] = round((time.perf_counter() - t_in) * 1000)
             with open(self.log_path, "a", encoding="utf-8") as fh:
@@ -2397,7 +2422,7 @@ class Box:
             print("spoke", json.dumps(rec), flush=True)
             SPOKEN.append({k: rec.get(k) for k in ("id", "ts", "voice", "chars", "done_ms", "skipped", "error")})
             if played:
-                clip_keep(opts.get("id"), played)   # for the page's ▶: memory only
+                clip_keep(opts.get("id"), played)   # a page replay plus the local WAV archive
             act(opts.get("id"), state="failed" if rec.get("error") else "skipped" if rec.get("skipped") else "spoken",
                 first_audio_ms=rec.get("first_audio_ms"), done_ms=rec.get("done_ms"), error=rec.get("error"), synth_ms=rec.get("synth_ms"))
             if voice.startswith("c:") and self.eng.mode == "gpu":
@@ -2433,7 +2458,7 @@ class Computer:
             GUEST_CFG["level"] = cfg["guest_level"]
         if cfg.get("guest_volume") in GUEST_VOLUMES:
             GUEST_CFG["volume"] = cfg["guest_volume"]
-        self.box = Box(eng, int(cfg.get("cap") or 300), log_path)
+        self.box = Box(eng, int(cfg.get("cap") or 300), log_path, cfg)
         self.recent, self.held, self.chat = {}, 0, []
         self.last_chat = time.time()
         self.voice = eng.pick(cfg.get("voice"), cfg.get("fallback_voice"))
@@ -2519,7 +2544,8 @@ class Computer:
         opts.update({k: style[k] for k in ("cap", "source") if k in style})   # a chat's request keeps its own cap
         if isinstance(style.get("frame"), dict):   # the who-said-it frame, and any play (its guest only with the guest-voices opt-in)
             fr = dict(style["frame"])
-            if not core.optins(self.cfg)["guest_voices"]:
+            opts["guest_voices"] = core.optins(self.cfg)["guest_voices"]
+            if not opts["guest_voices"]:
                 fr.pop("guest", None)
             opts["frame"] = fr
         return {"queued": self.box.say(v, text, chime=True, whisper=whisper, casual=casual, opts=opts), "id": opts.get("id"), "voice": v, "whisper": whisper}
@@ -2770,7 +2796,7 @@ table{width:100%;border-collapse:collapse;font-size:12px}td{padding:3px 4px;bord
 <div class="row"><label class="f">The ship’s voice sleeps after<select id="c_idle_park_s"></select></label></div>
 <div class="row"><label class="f">Who-said-it frame (before a chat\u2019s request)<select id="c_frame"></select></label></div>
 <div class="row"><label class="f">Keep on disk (its history and this page’s choices; off by default)<select id="c_keep_on_disk"></select></label></div>
-<div class="small">Text history (with Keep on disk): logs\\history in its folder (its lines and chat, one file a day) and config\\page.json. Every line\u2019s audio is saved in clips-generated in its folder; past the size line the oldest move to its history folder, never deleted. Its settings above are always saved.</div><div class="row" id="folders"><button data-open="generated">📂 Saved clips</button><button data-open="cache">📂 The voice cache</button><span id="clips_sz" class="small"></span></div>
+<div class="small">Text history (with Keep on disk): logs\\history in its folder (its lines and chat, one file a day) and config\\page.json. Completed audio pieces are saved in clips-generated with a short text preview in index.jsonl, even with history off. Older recordings move to its history folder when the size limit is reached. Its settings above are always saved.</div><div class="row" id="folders"><button data-open="generated">📂 Saved clips</button><button data-open="cache">📂 The voice cache</button><span id="clips_sz" class="small"></span></div>
 <div id="cst" class="small cardst" role="status" style="margin-top:6px"></div></div>
 <div class="card" data-tab="core"><h3>Voice controls</h3>
 <div class="row"><button data-a="park">Put the ship’s voice to sleep now (frees memory)</button><button data-a="wake">Wake the ship’s voice now</button></div>
@@ -3005,7 +3031,7 @@ async function loadCfg(){try{const r=await fetch('/config');if(!r.ok){$('cst').t
  fill('c_guest_volume',[[50,'50%'],[70,'70%'],[85,'85%'],[100,'100%, as loud as its own voice']],C.guest_volume==null?100:C.guest_volume);
  fill('c_frame',[['full','full: who, task, request, then the message'],['short','short: who, then the message'],['off','off: the message only']],C.frame||'full');
  fill('c_delivery',[['off','off: only the sounds you ask for'],['a little','a little'],['a lot','a lot']],C.delivery||'off');
- fill('c_keep_on_disk',[['off','off: kept only until a restart'],['history','its lines and chat, to files'],['all','its lines and chat, and this page’s choices']],C.keep_on_disk||'off');
+ fill('c_keep_on_disk',[['off','off (audio and previews still saved)'],['history','its lines and chat, to files'],['all','its lines and chat, and this page’s choices']],C.keep_on_disk||'off');
  KEEP=C.keep_on_disk||'off';if(KEEP==='all')fetch('/page').then(r=>r.json()).then(j=>{const p=j.page||{};for(const k of SR)if(p[k]!=null)$(k).value=p[k];if(p.ca!=null)$('ca').checked=!!p.ca}).catch(()=>{$('cst').textContent='this page could not read its saved choices: the ship\u2019s computer did not answer'});
  const O=C.optins||{};$('op_voice_play').checked=O.voice_play===true;$('op_seed_stash').checked=O.seed_stash===true;$('op_guest_voices').checked=O.guest_voices===true;vp(O.voice_play===true);gvshow(O.guest_voices===true);$('ost').textContent=j.stash_ready?'':'The Seed Stash has not shipped yet: its switch is ready for it.';
  for(const mo of ch.moods){const o=document.createElement('option');o.value=mo;o.textContent=mo==='auto'?'auto: picked for you':mo;$('mo').appendChild(o);$('cmo').appendChild(o.cloneNode(true))}
@@ -3275,7 +3301,7 @@ def serve(computer, port):
                 if not r:
                     self.reply(404, {"error": "nothing left to say for that line"})
                     return
-                o = {"source": "rest", "cap": 1200}
+                o = {"source": "rest", "cap": PAGE_LINE_CAP}
                 if r.get("sections"):
                     if any(mode == "exact" for _, mode in r["sections"]):
                         try:
@@ -3286,7 +3312,7 @@ def serve(computer, port):
                             self.reply(400, {"error": str(exc)})
                             return
                     else:
-                        o.update(sections=r["sections"], cap=50000)
+                        o["sections"] = r["sections"]
                 computer.box.say(r["voice"], r["text"], whisper=r["whisper"], opts=o)
                 self.reply(200, {"queued": True, "id": o.get("id"), "from_piece": r["from_piece"]})
             elif self.path in ("/lab", "/lab/try"):   # the Sound lab (the voice-play opt-in)

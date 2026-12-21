@@ -82,7 +82,9 @@ CLIP_TRIM = {"at": 0.0}
 def clips_cap_gb():
     """the size line for the saved clips (config clips_cap_gb, 2 GB until set)"""
     try:
-        return max(0.0, float(json.load(open(COMPUTER_CFG, encoding="utf-8")).get("clips_cap_gb") or 2.0))
+        with open(COMPUTER_CFG, encoding="utf-8-sig") as fh:
+            val = json.load(fh).get("clips_cap_gb")
+        return 2.0 if val is None else max(0.0, float(val))
     except (OSError, ValueError, TypeError):
         return 2.0
 
@@ -102,7 +104,14 @@ def clips_trim(cap_gb=None, folder=None):
         total -= os.path.getsize(f)
         dst = os.path.join(folder, "history", os.path.basename(os.path.dirname(f)))
         os.makedirs(dst, exist_ok=True)
-        os.replace(f, os.path.join(dst, os.path.basename(f)))
+        dst_file = os.path.join(dst, os.path.basename(f))
+        os.replace(f, dst_file)
+        abs_f = os.path.abspath(f)
+        with ACT_LOCK:
+            for rec in ACTIVITY.values():
+                cp = rec.get("clip_path")
+                if cp and os.path.abspath(cp) == abs_f:
+                    rec["clip_path"] = dst_file
         moved += 1
     return moved
 
@@ -143,27 +152,106 @@ def clips_view(folder=None):
     return {"folder": folder, "files": len(live), "mb": mb(live), "history_files": len(hist), "history_mb": mb(hist), "cap_gb": clips_cap_gb()}
 
 
+def _clip_inside(p, folder):
+    try:
+        root = os.path.abspath(folder)
+        return os.path.commonpath([os.path.abspath(p), root]) == root
+    except ValueError:   # another drive is outside too
+        return False
+
+
+def _clip_archived_path(p, folder=None):
+    """if clips_trim moved p into <folder>/history/<day>/<name>, return that path (safe-checked inside folder)"""
+    folder = os.path.abspath(folder or CLIPS_DIR)
+    ap = os.path.abspath(p)
+    if not _clip_inside(ap, folder):
+        return None
+    cand = os.path.abspath(os.path.join(folder, "history", os.path.basename(os.path.dirname(ap)), os.path.basename(ap)))
+    if _clip_inside(cand, folder) and os.path.isfile(cand):
+        return cand
+    return None
+
+
+def clip_disk_path(line_id, folder=None, scan_index=True):
+    """find a saved clip WAV on disk (live or archived in history/) inside folder, never outside it"""
+    if line_id is None:
+        return None
+    folder = os.path.abspath(folder or CLIPS_DIR)
+
+    def resolve(raw):
+        if not raw or not isinstance(raw, str):
+            return None
+        ap = os.path.abspath(raw)
+        if not (_clip_inside(ap, folder) and ap.lower().endswith(".wav")):
+            return None
+        if os.path.isfile(ap):
+            return ap
+        return _clip_archived_path(ap, folder)
+
+    with ACT_LOCK:
+        p = (ACTIVITY.get(line_id) or {}).get("clip_path")
+    found = resolve(p)
+    if found or not scan_index:
+        return found
+    try:
+        with open(os.path.join(folder, "index.jsonl"), encoding="utf-8") as fh:
+            lines = collections.deque(fh, maxlen=3000)
+    except OSError:
+        return None
+    for line in reversed(lines):
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(rec, dict) and rec.get("id") == line_id:
+            found = resolve(rec.get("path"))
+            if found:
+                return found
+    return None
+
+
+def clip_read(line_id, folder=None):
+    """WAV bytes for a line: in-memory CLIPS first, then disk fallback inside clips-generated/ (selftested)"""
+    with ACT_LOCK:
+        data = CLIPS.get(line_id)
+    if data is not None:
+        return data
+    p = clip_disk_path(line_id, folder=folder, scan_index=True)
+    if not p:
+        return None
+    try:
+        with open(p, "rb") as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
 def open_known(body, run=True):
     """the 📂 buttons (his call 11): a line's saved clip, one of his clip buttons' files, or a known folder, opened in Explorer with
     the file selected; a path from the page alone is never opened; (code, reply) (selftested)"""
     known = {"generated": CLIPS_DIR, "cache": CACHE_DIR, "callouts": CALLOUTS_DIR}
-    p = None
+    p, lid = None, None
     if "id" in body and str(body.get("id")).lstrip("-").isdigit():
+        lid = int(body["id"])
         with ACT_LOCK:
-            p = (ACTIVITY.get(int(body["id"])) or {}).get("clip_path")
+            p = (ACTIVITY.get(lid) or {}).get("clip_path")
+        if not p:
+            p = clip_disk_path(lid, scan_index=True)
     elif body.get("folder") in known:
         p = known[body["folder"]]
     if not p:
         return 404, {"error": "no saved clip or folder by that name"}
     p = os.path.abspath(p)
-
-    def inside(r):
-        try:
-            return os.path.commonpath([p, os.path.abspath(r)]) == os.path.abspath(r)
-        except ValueError:   # another drive is outside too
-            return False
-    if not any(inside(r) for r in known.values()):
+    if not any(_clip_inside(p, r) for r in known.values()):
         return 403, {"error": "outside the known folders"}
+    if not os.path.exists(p) and _clip_inside(p, CLIPS_DIR):
+        arch = _clip_archived_path(p, CLIPS_DIR)
+        if arch:
+            p = arch
+            if lid is not None:
+                with ACT_LOCK:
+                    if lid in ACTIVITY:
+                        ACTIVITY[lid]["clip_path"] = p
     if not os.path.exists(p):
         return 404, {"error": "the file is gone: " + os.path.basename(p)}
     if run:
@@ -207,6 +295,7 @@ DEFAULTS = {
     "reply_tokens": 150,        # its replies: 100 short, 150 medium, 300 long (a performance gets 1.6 times that)
     "delivery": "off",          # sounds it adds on its own (the voice-play opt-in): off, a little, a lot
     "keep_on_disk": "off",      # text history and page choices. The WAV archive has its own index.
+    "clips_cap_gb": 2.0,        # the size line for saved clips before the oldest move to clips-generated/history/
     "optins": {"voice_play": False, "seed_stash": False, "guest_voices": False},   # off unless chosen: at install, by OPT-INS.bat or on its page
     "persona": ("You are Z, the ship's computer: warm, witty, a little cheeky and playful, and fond of {captain}. "
                 "You speak out loud, so answer in one to three short sentences of plain speech, with no lists, no emoji "
@@ -315,10 +404,16 @@ def said_today(text):
         with open(os.path.join(CLIPS_DIR, "index.jsonl"), encoding="utf-8") as fh:
             for line in collections.deque(fh, maxlen=3000):
                 if today in line[:40]:
-                    pk = tag_free_key(json.loads(line).get("preview", ""), 0)
+                    try:
+                        rec = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(rec, dict):
+                        continue
+                    pk = tag_free_key(rec.get("preview", ""), 0)
                     if pk and (pk == full or (len(pk) >= 12 and full.startswith(pk))):
                         n += 1
-    except (OSError, ValueError):
+    except OSError:
         pass
     return n
 
@@ -664,7 +759,15 @@ def selftest():
     gp = voice_device(voice_device({"mode": "gpu"}, 100.0, 150, True, True, 1000), 101.0, 2000, True, True, 1000)
     ok &= gp["full_since"] is None and voice_device(gp, 103.5, 150, True, True, 1000)["mode"] == "gpu"   # a gap resets the 3 s
     ok &= voice_device({"mode": "gpu"}, 100.0, 150, False, False, 1000)["full_since"] is None   # full but quiet: no count
-    ok &= voice_device({"mode": "gpu"}, 100.0, None, True, True, 1000)["full_since"] == 100.0   # no reading counts as full (on a card PC)
+    nr0 = voice_device({"mode": "gpu"}, 100.0, None, True, False, 1000)   # missing reading while not hung: never trips
+    ok &= nr0["full_since"] is None and nr0["no_read_since"] is None and nr0["mode"] == "gpu"
+    nr = voice_device({"mode": "gpu"}, 100.0, None, True, True, 1000)   # one hiccup while hung: tracked separately, no 3 s trip
+    ok &= nr["full_since"] is None and nr["no_read_since"] == 100.0 and nr["no_read_count"] == 1 and nr["mode"] == "gpu"
+    nr = voice_device(nr, 103.5, None, True, True, 1000)
+    ok &= nr["mode"] == "gpu" and nr["no_read_count"] == 2
+    nr = voice_device(nr, 106.1, None, True, True, 1000)
+    ok &= nr["mode"] == "cpu" and "no reading" in nr["reason"]
+    ok &= check_config({"clips_cap_gb": 3.5}, set())[0] == {"clips_cap_gb": 3.5} and check_config({"clips_cap_gb": -1}, set())[1] == ["clips_cap_gb"]
     rv = {"mode": "cpu"}
     for t in (200.0, 205.0, 209.9):
         rv = voice_device(rv, t, 4000, False, False, 3500)
@@ -855,8 +958,9 @@ def github_token():
 # ---------- how it's doing: monitors, a plain verdict, the minimum, the line cache, a report ----------
 def gpu_now():
     try:
+        kw = {"creationflags": 0x08000000} if os.name == "nt" else {}
         out = subprocess.run(["nvidia-smi", "--query-gpu=name,utilization.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"],
-                             capture_output=True, text=True, timeout=3, creationflags=0x08000000).stdout.strip().splitlines()[0]
+                             capture_output=True, text=True, timeout=3, **kw).stdout.strip().splitlines()[0]
         name, util, used, total = [x.strip() for x in out.split(",")]
         return {"name": name, "busy_pct": int(util), "vram_used_mb": int(used), "vram_total_mb": int(total), "vram_free_mb": int(total) - int(used)}
     except Exception as e:
@@ -1146,7 +1250,7 @@ def report_text(computer):
 
 # ---------- the page: the tracker, the Now line, the settings, the buttons ----------
 CONFIG_KEYS = ("voice", "quiet", "quiet_mode", "alarm_sound", "cooldown_s", "idle_park_s", "brain_idle_s", "brain_gpu_layers", "brain_card_when_ready", "reply_tokens",
-               "delivery", "keep_on_disk", "optins", "cpu_sound", "frame", "guest_level", "guest_volume")
+               "delivery", "keep_on_disk", "clips_cap_gb", "optins", "cpu_sound", "frame", "guest_level", "guest_volume")
 
 
 def now_iso():
@@ -1275,7 +1379,18 @@ def clip_keep(line_id, played, cap=40):
     if line_id is None or not played:
         return
     sr = played[0][1]
-    a = np.concatenate([np.asarray(p[0], dtype=np.float32) for p in played if p[1] == sr])
+    parts = []
+    for arr, psr in played:
+        x = np.asarray(arr, dtype=np.float32).reshape(-1)
+        if not len(x):
+            continue
+        if psr and psr != sr:
+            n_out = max(1, int(round(len(x) * sr / psr)))
+            x = np.interp(np.linspace(0, len(x) - 1, n_out), np.arange(len(x)), x).astype(np.float32)
+        parts.append(x)
+    if not parts:
+        return
+    a = np.concatenate(parts)
     buf = io.BytesIO()
     sf.write(buf, a, sr, format="WAV", subtype="PCM_16")
     data = buf.getvalue()
@@ -1359,24 +1474,37 @@ def cache_size():
 
 def voice_device(st, now, free_mb, active, hung, need_mb):
     """the rule (29 Nov 2026, «3 seconds for after gpu fully hanging because of vram being too full»): the ship’s voice stays on the
-    card («gpu») until the card has been full (under 450 MB free, or no reading) for 3 s straight while it has a line on it;
-    then the processor («cpu») until the card has had need_mb free for 10 s straight with no card call hanging. Returns the
-    new state; the caller makes the switch (pure; selftested)"""
+    card («gpu») until the card has been full (under 450 MB free) for 3 s straight while it has a line on it, or until readings
+    disappear (no reading) for 3+ consecutive polls over 6 s while a card call is actually in flight; then the processor («cpu»)
+    until the card has had need_mb free for 10 s straight with no card call hanging. Returns the new state; the caller makes the
+    switch (pure; selftested)"""
     st = dict(st)
-    full = free_mb is None or free_mb < 450   # measured 29 Nov: with the card filled to 198 MB free its own use read 288 to 346 MB
+    low = free_mb is not None and free_mb < 450   # measured 29 Nov: with the card filled to 198 MB free its own use read 288 to 346 MB
     if st.get("mode", "gpu") == "gpu":
-        if full and active:
+        if low and active:
+            st["no_read_since"], st["no_read_count"] = None, 0
             st["full_since"] = now if st.get("full_since") is None else st["full_since"]
             if now - st["full_since"] >= 3.0:
-                st.update(mode="cpu", full_since=None, free_since=None,
-                          reason="the graphics card was full (" + ("no reading" if free_mb is None else f"{free_mb} MB free") + ") for 3 s while it spoke")
+                st.update(mode="cpu", full_since=None, free_since=None, no_read_since=None, no_read_count=0,
+                          reason=f"the graphics card was full ({free_mb} MB free) for 3 s while it spoke")
+        elif free_mb is None and active and hung:
+            st["full_since"] = None
+            st["no_read_since"] = now if st.get("no_read_since") is None else st["no_read_since"]
+            st["no_read_count"] = int(st.get("no_read_count") or 0) + 1
+            if st["no_read_count"] >= 3 and now - st["no_read_since"] >= 6.0:
+                st.update(mode="cpu", full_since=None, free_since=None, no_read_since=None, no_read_count=0,
+                          reason="the graphics card stopped answering (no reading) for 6 s while it spoke")
         else:
             st["full_since"] = None
+            st["no_read_since"], st["no_read_count"] = None, 0
     else:
-        if not full and free_mb >= need_mb and not hung:
+        st["full_since"] = None
+        st["no_read_since"], st["no_read_count"] = None, 0
+        if free_mb is not None and not low and free_mb >= need_mb and not hung:
             st["free_since"] = now if st.get("free_since") is None else st["free_since"]
             if now - st["free_since"] >= 10.0:
-                st.update(mode="gpu", full_since=None, free_since=None, reason=f"the graphics card has room again ({free_mb} MB free)")
+                st.update(mode="gpu", full_since=None, free_since=None, no_read_since=None, no_read_count=0,
+                          reason=f"the graphics card has room again ({free_mb} MB free)")
         else:
             st["free_since"] = None
     return st
@@ -1443,6 +1571,8 @@ def check_config(changes, voices):
                 good[k] = v
             elif k == "keep_on_disk" and v in ("off", "history", "all"):
                 good[k] = v
+            elif k == "clips_cap_gb" and not isinstance(v, bool) and 0.0 <= float(v) <= 1000.0:
+                good[k] = round(float(v), 2)
             elif k == "reply_tokens" and int(v) in (100, 150, 300):
                 good[k] = int(v)
             elif k == "optins" and isinstance(v, dict) and v and all(n in core.OPTINS and isinstance(b, bool) for n, b in v.items()):
@@ -1725,7 +1855,7 @@ class Engines:
             self.info["kokoro_error"] = repr(e)[:160]
         self.mode, self.gpu_inflight_since = "gpu", None   # the watchdog: «gpu» or «cpu», and when a card call began
         self.cpu_cbox, self.cpu_conds, self.cpu_lock, self.cpu_used_at = None, {}, threading.Lock(), 0.0
-        self.vstate = {"mode": "gpu", "full_since": None, "free_since": None, "switched_at": None, "reason": "", "free_mb": None, "total_mb": None}
+        self.vstate = {"mode": "gpu", "full_since": None, "free_since": None, "no_read_since": None, "no_read_count": 0, "switched_at": None, "reason": "", "free_mb": None, "total_mb": None}
         if getattr(self, "start_on_cpu", False):
             self.mode = "cpu"
             self.vstate.update(mode="cpu", switched_at=now_iso(), reason="the graphics card was full when it started")
@@ -1836,7 +1966,7 @@ class Engines:
         if self.mode == "cpu":
             return
         self.mode = "cpu"
-        self.vstate.update(mode="cpu", switched_at=now_iso(), reason=reason, full_since=None, free_since=None)
+        self.vstate.update(mode="cpu", switched_at=now_iso(), reason=reason, full_since=None, free_since=None, no_read_since=None, no_read_count=0)
         threading.Thread(target=self.cpu_load, daemon=True).start()
         threading.Thread(target=self.park, daemon=True).start()
 
@@ -1844,7 +1974,7 @@ class Engines:
         if self.mode == "gpu":
             return
         self.mode = "gpu"
-        self.vstate.update(mode="gpu", switched_at=now_iso(), reason=reason, full_since=None, free_since=None)
+        self.vstate.update(mode="gpu", switched_at=now_iso(), reason=reason, full_since=None, free_since=None, no_read_since=None, no_read_count=0)
 
     def synth(self, voice, text, whisper=False, temperature=None):
         import numpy as np
@@ -1855,6 +1985,8 @@ class Engines:
                 return self.synth_cpu(h, ("[whispering] " if whisper else "") + text, temperature)
             if getattr(self, "parked", False):
                 r = gpu_now()
+                if r.get("vram_free_mb") is None:   # one retry before treating a brief nvidia-smi hiccup as no room
+                    r = gpu_now()
                 if r.get("vram_free_mb") is None or r["vram_free_mb"] < 3500:   # no room to wake it on the card: the processor, not a hang
                     self.go_cpu(f"no room on the graphics card to wake the ship’s voice ({r.get('vram_free_mb', 'no reading')} MB free)")
                     return self.synth_cpu(h, ("[whispering] " if whisper else "") + text, temperature)
@@ -2607,19 +2739,29 @@ class Computer:
                 active = eng.gpu_inflight_since is not None or self.box.q.qsize() > 0 or self.box.busy
                 r = gpu_now()
                 free = r.get("vram_free_mb")
+                if (eng.mode == "gpu" and not getattr(eng, "parked", False) and free is not None and free < 450
+                        and eng.gpu_inflight_since is None and eng.lock.acquire(blocking=False)):
+                    try:   # hand back PyTorch's own idle cached workspace before blaming the card for being full
+                        empty_card()
+                    finally:
+                        eng.lock.release()
+                    r = gpu_now()
+                    free = r.get("vram_free_mb")
                 need = 3500 if getattr(eng, "parked", False) else 1000   # waking needs room for all of it; awake, a margin
                 new = voice_device(eng.vstate, time.time(), free, active, eng.gpu_inflight_since is not None, need)
                 if eng.vstate.get("manual") and new["mode"] == "gpu" and eng.mode == "cpu":
                     new["mode"] = "cpu"   # you moved it to the processor himself: it stays until you move it back
                 if new.get("full_since") is not None and eng.cpu_cbox is None and STATS.get("cpu_voice") != "waking":
                     threading.Thread(target=eng.cpu_load, daemon=True).start()   # the 3 s count runs: the ship’s processor voice starts waking now
-                eng.vstate.update(full_since=new.get("full_since"), free_since=new.get("free_since"), free_mb=free, total_mb=r.get("vram_total_mb"))
+                eng.vstate.update(full_since=new.get("full_since"), free_since=new.get("free_since"),
+                                  no_read_since=new.get("no_read_since"), no_read_count=new.get("no_read_count", 0),
+                                  free_mb=free, total_mb=r.get("vram_total_mb"))
                 if new["mode"] != eng.mode:
                     (eng.go_cpu if new["mode"] == "cpu" else eng.go_gpu)(new["reason"])
                     print("voice_device", json.dumps({"mode": new["mode"], "reason": new["reason"]}), flush=True)
                 if eng.mode == "gpu" and eng.cpu_cbox is not None and time.time() - eng.cpu_used_at > 600:
                     eng.cpu_sleep()
-                pace = 0.5 if (active or eng.vstate.get("full_since") is not None) else 1.0 if eng.mode == "cpu" else 5.0
+                pace = 0.5 if (active or eng.vstate.get("full_since") is not None or eng.vstate.get("no_read_since") is not None) else 1.0 if eng.mode == "cpu" else 5.0
             except Exception as e:
                 STATS["errors"].append("gpu watch: " + repr(e)[:160])
             time.sleep(pace)
@@ -3147,11 +3289,12 @@ def serve(computer, port):
             elif self.path == "/activity":
                 with ACT_LOCK:
                     lines = [dict(r) for r in reversed(ACTIVITY.values())][:20]
-                    for r in lines:
-                        r["has_clip"] = r["id"] in CLIPS
+                    in_mem = set(CLIPS)
+                for r in lines:
+                    r["has_clip"] = (r["id"] in in_mem) or bool(clip_disk_path(r["id"], scan_index=False))
                 self.reply(200, {"lines": lines})
-            elif re.fullmatch(r"/clip/-?\d+\.wav", self.path):   # the ▶ on its page: its line again, in the page
-                data = CLIPS.get(int(self.path[6:-4]))
+            elif re.fullmatch(r"/clip/-?\d+\.wav", self.path):   # the ▶ on its page: its line again (memory, then disk)
+                data = clip_read(int(self.path[6:-4]))
                 if data is None:
                     self.reply(404, {"error": "no clip"})
                     return

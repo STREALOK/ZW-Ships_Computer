@@ -1,7 +1,9 @@
 name: Spoken language checks
 on:
   push:
-    branches: ['serenity/spoken-languages-20261220', 'serenity/voice-recovery-20261221']
+    branches: ['main', 'serenity/spoken-languages-20261220', 'serenity/voice-recovery-20261221']
+    paths: ['app/**', 'tests/**', 'docs/pronunciation.md', 'install/shipped-files.txt', '.github/workflows/pronunciation.yml']
+  pull_request:
     paths: ['app/**', 'tests/**', 'docs/pronunciation.md', 'install/shipped-files.txt', '.github/workflows/pronunciation.yml']
   workflow_dispatch:
 permissions:

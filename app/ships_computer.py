@@ -10,7 +10,7 @@ Everything runs on this PC and listens on 127.0.0.1 only.
   POST /skip        stops the line being spoken
   POST /request     {"request": "...", "from": "a chat"}   it says it in its own words, under the notice rules
   POST /pause, /resume   hold the ship’s voice at the very point, then carry on      POST /say_rest {"id": n}   the rest of a stopped line
-  GET  /clip/<id>.wav    its line again, for the page's ▶ (memory only)     GET/POST /page   the page's choices (Keep on disk: all)
+  GET  /clip/<id>.wav    its line again, for the page's ▶ (served from memory)     GET/POST /page   the page's choices (Keep on disk: all)
   GET  /palette, POST /lab, /lab/try   the Sound lab (the voice-play opt-in)
   GET  /budget      its prompt budget: its core, each module's cost and mode, the cap
   GET/POST /guests  the guest voices and their state: new, approved or blocked (the guest-voices opt-in)
@@ -206,7 +206,7 @@ DEFAULTS = {
     "cap": 300,
     "reply_tokens": 150,        # its replies: 100 short, 150 medium, 300 long (a performance gets 1.6 times that)
     "delivery": "off",          # sounds it adds on its own (the voice-play opt-in): off, a little, a lot
-    "keep_on_disk": "off",      # off (memory only), history (its lines and chat to logs\\history), all (and the page's choices)
+    "keep_on_disk": "off",      # text history and page choices. The WAV archive has its own index.
     "optins": {"voice_play": False, "seed_stash": False, "guest_voices": False},   # off unless chosen: at install, by OPT-INS.bat or on its page
     "persona": ("You are Z, the ship's computer: warm, witty, a little cheeky and playful, and fond of {captain}. "
                 "You speak out loud, so answer in one to three short sentences of plain speech, with no lists, no emoji "
@@ -784,7 +784,8 @@ def selftest():
         used = []
         fe3.synth = lambda v, t, w=False, temp=None: (used.append((v, t)), (np.zeros(240, np.float32), 24000))[1]
         fb.eng = fe3
-        o3 = {"source": "test", "frame": {"chat": "build chat", "task": "guest voices", "play": "Ahoy there.", "guest": "c:announcer"}}
+        fb.cfg = {"optins": {"guest_voices": True}}
+        o3 = {"source": "test", "guest_voices": True, "frame": {"chat": "build chat", "task": "guest voices", "play": "Ahoy there.", "guest": "c:announcer"}}
         fb.say("c:nicole", "The build is green.", opts=o3)
         for _ in range(80):
             if ACTIVITY.get(o3["id"], {}).get("state") in ("spoken", "failed", "skipped"):
